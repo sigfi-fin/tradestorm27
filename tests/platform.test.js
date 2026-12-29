@@ -80,9 +80,9 @@ run('order windows, private revisions, lock and simultaneous execution', 3, {}, 
   assert.deepEqual(both.map((r) => r.status).sort(), [200, 409, 409]);
   const [va, vb, vc] = await Promise.all([a, b, c].map(x.view)), R = x.sym.RELI.id, G = x.sym.GOLD.id;
   assert.equal(va.account.positions[R].long, 50); assert.equal(va.account.positions[G].short, 20);
-  assert.equal(vb.account.positions[R].long, 200, 'an unconfirmed team keeps its submitted intent');
+  assert.deepEqual(vb.account.positions, {}, 'an unconfirmed team makes no trades');
   assert.deepEqual(vc.account.positions, {}, 'an unsubmitted draft never trades');
-  assert.equal(va.trades[0].price, 250000, 'day 1 trades at the day 0 price'); assert.equal(vb.trades[0].price, 250000);
+  assert.equal(va.trades[0].price, 250000, 'day 1 trades at the day 0 price'); assert.equal(vb.trades.length, 0);
   await assert.rejects(x.db.run(`INSERT INTO executions VALUES(${x.id},1,0)`), /duplicate key|unique/);
   await assert.rejects(x.db.run(`INSERT INTO trades(comp_id,team_id,day,asset_id,side,qty,price,value,realised,cash_after,source,reason,actor,at) SELECT comp_id,team_id,day,asset_id,side,qty,price,value,realised,cash_after,source,reason,actor,at FROM trades LIMIT 1`), /duplicate key|unique/);
 });
@@ -98,7 +98,7 @@ run('repeated submits are recorded once and invalid orders are refused', 1, {}, 
   assert.equal(r.status, 422); assert.equal(r.data.shortfall, 224_000); 
 });
 
-run('holdings carry forward: 100, 150, 150, 70 (spec section 8)', 1, { unconfirmedPolicy: 'none' }, async (x) => {
+run('holdings carry forward: 100, 150, 150, 70 (spec section 8)', 1, {}, async (x) => {
   const [a] = x.teams, R = x.sym.RELI.id, plan = { 1: { buy: 100 }, 2: { buy: 50 }, 4: { sell: 80 } }, want = [100, 150, 150, 70];
   await x.admin.post(`${x.A}/start`);
   for (let d = 1; d <= 4; d++) {
@@ -111,9 +111,9 @@ run('holdings carry forward: 100, 150, 150, 70 (spec section 8)', 1, { unconfirm
 });
 
 for (const policy of ['auto', 'manual']) run(`margin breach with ${policy} policy`, 1, { marginPolicy: policy }, async (x) => {
-  const [a] = x.teams; await x.admin.post(`${x.A}/start`); await x.to('INITIAL_ORDERS');
+  const [a] = x.teams; await x.admin.post(`${x.A}/start`); await x.to('FINAL_EDIT');
   // Nearly all cash is tied up, then the shorted asset rises 5% at the close.
-  assert.equal((await x.submit(a, 1, 'initial', { BTCM: { short: 60 }, RELI: { buy: 238 } })).status, 200);
+  assert.equal((await x.submit(a, 1, 'final', { BTCM: { short: 60 }, RELI: { buy: 238 } })).status, 200);
   await x.to('MARKET_CLOSE');
   const t = (await x.state()).teams[0], ev = (await x.view(a)).marginEvents;
   assert.equal(ev[0].type, 'breach');

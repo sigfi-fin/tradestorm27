@@ -14,7 +14,7 @@ export const DEFAULT_CONFIG = {
   days: 7, initialCapital: 100_000_000, plannedTeams: 15, plannedAssets: 12, newsPerDay: 10, newsPerTeam: 4,
   collateralPct: 120, allowShort: true, maxAssetPct: 0, maxOrderQty: 0,
   marginPolicy: 'auto',            // auto | manual
-  unconfirmedPolicy: 'intent',     // intent | none : what executes if a team never confirms final orders
+  unconfirmedPolicy: 'none',       // none | intent : what executes if a team never confirms final orders
   autoAdvance: true, durations: DEFAULT_DURATIONS,
   leaderboard: 'hidden',           // hidden | ranks | full
   winner: 'portfolio_value',       // portfolio_value | realised_pnl | risk_adjusted

@@ -113,7 +113,7 @@ function Trade({ s, live, news, onNews }) {
               <button type="button" className={`primary big ${upToDate ? 'ok' : ''}`} disabled={busy || !ev.ok || upToDate} onClick={send}>{busy ? 'Sending…' : upToDate ? (stage === 'initial' ? 'Intent submitted' : 'Final orders confirmed') : stage === 'initial' ? 'Submit Intent' : 'Confirm Final Orders'}</button>
               {msg && <p className="err" role="alert">{msg}</p>}
               <p className="muted small">{upToDate ? `Received at ${time(submitted.at)}. You can still change it until the timer ends.` : submitted ? `You have changes that are not submitted. Your ${time(submitted.at)} version stands until you submit again.`
-                : stage === 'initial' ? 'Not submitted yet. Drafts are saved but do not count.' : c.unconfirmedPolicy === 'intent' ? 'Not confirmed yet. If you do not confirm, your initial intentions will execute.' : 'Not confirmed yet. Unconfirmed orders will not execute.'}</p>
+                : stage === 'initial' ? 'Not submitted yet. Drafts are saved but do not count.' : c.unconfirmedPolicy === 'intent' ? 'Not confirmed yet. If you do not confirm, your initial intentions will execute.' : 'Not confirmed yet. If you do not confirm before the timer ends, you will make no trades today.'}</p>
               {count > 0 && <button type="button" className="quiet" onClick={() => O.replace({})}>Clear all orders</button>}
             </>}
             {!stage && !done && c.status === 'running' && <p className="muted small">{s.orders.final.locked ? (count ? `${count} asset${count > 1 ? 's' : ''} in your locked final orders.` : 'You have no final orders today.') : s.orders.initial.submitted ? 'Your initial intentions are recorded.' : 'You did not submit initial intentions.'}</p>}
