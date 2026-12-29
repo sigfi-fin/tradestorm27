@@ -45,7 +45,7 @@ run('live updates: versions change only for those affected, and a reconnecting b
   await x.next(); assert.notEqual((await pulse(b)).version, b0.version);
 });
 
-run('many browsers hitting zero together advance the clock exactly once', 15, { autoAdvance: true }, async (x) => {
+run('many browsers hitting zero together advance the clock exactly once', 15, { autoAdvance: true, unconfirmedPolicy: 'intent' }, async (x) => {
   await x.admin.post(`${x.A}/start`); await x.to('INITIAL_ORDERS');
   await Promise.all(x.teams.map((t) => x.submit(t, 1, 'initial', { RELI: { buy: 1 } })));
   for (let i = 0; i < 6; i++) { const c = (await x.state()).competition; while (x.clock.t + 60000 < c.endsAt) { x.clock.add(60); await x.tick(); } x.clock.t = c.endsAt + 1; await Promise.all(x.teams.flatMap((t) => [t.get('/api/pulse'), t.get('/api/team/state')])); }
