@@ -190,6 +190,21 @@ run('prices and news round-trip through Excel and CSV', 1, {}, async (x) => {
 });
 
 
+run('organisers can choose team usernames and passwords, or leave them to the site', 1, {}, async (x) => {
+  const add = (teams) => x.admin.post(`${x.A}/teams`, { teams });
+  const r = await add([{ name: 'Alpha' }, { name: 'Beta', username: 'Alpha', password: 'beta-pass-1' }, { name: 'Gamma', username: 'gamma.g' }]);
+  assert.equal(r.status, 200, r.text); const [a, b, g] = r.data.credentials;
+  assert.deepEqual([b.username, b.password, g.username, a.username], ['alpha', 'beta-pass-1', 'gamma.g', 'alpha2']);
+  for (const c of [a, b, g]) assert.equal((await x.client().login(c.username, c.password)).status, 200);
+  assert.equal((await add([{ name: 'Delta', password: 'short' }])).status, 400);
+  assert.equal((await add([{ name: 'Delta' }, { name: 'Echo', username: 'gamma.g' }])).status, 409);
+  const { teams } = await x.state(); assert.equal(teams.length, 4, 'a refused list adds nobody'); const id = teams.find((t) => t.name === 'Gamma').id;
+  const s = x.client(); await s.login('gamma.g', g.password);
+  assert.equal((await x.admin.patch(`${x.A}/teams/${id}`, { name: 'Gamma', username: 'gamma.g', password: 'new-pass-22' })).status, 200);
+  assert.equal((await s.get('/api/team/state')).status, 401, 'the old session ends'); assert.equal((await x.client().login('gamma.g', g.password)).status, 401); assert.equal((await x.client().login('gamma.g', 'new-pass-22')).status, 200);
+  assert.ok(!(await x.admin.get(`${x.A}/activity`)).text.includes('pass-'), 'passwords never reach the audit log');
+});
+
 run('no price may move more than 20% in a day, typed or imported', 1, {}, async (x) => {
   const G = x.sym.GOLD, put = (cells, reason) => x.admin.put(`${x.A}/prices`, { reason, prices: cells.map(([day, price]) => ({ assetId: G.id, day, price })) });
   const px = async () => (await x.state()).assets.find((a) => a.id === G.id).prices;

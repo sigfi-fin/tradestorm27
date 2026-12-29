@@ -121,6 +121,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     await engine.audit(null, by, 'admin_password_changed');
   }));
   const userName = (v) => { const s = text(v, 40, 'Username').toLowerCase(); if (!/^[a-z0-9._-]{3,40}$/.test(s)) throw new HttpError(400, 'Usernames use 3 to 40 letters, digits, dots, dashes or underscores.'); return s; };
+  const chosenPassword = (v, team) => { const s = String(v).trim(); if (s.length < 8 || s.length > 200) throw new HttpError(400, `${team}: use a password of at least 8 characters.`); return s; };
   const taken = async (u) => await db.get('SELECT 1 FROM admins WHERE username = ? UNION SELECT 1 FROM teams WHERE username = ?', u, u);
   const unique = async (u) => { if (await taken(u)) throw new HttpError(409, `The username "${u}" is already in use.`); };
 
@@ -162,18 +163,21 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   // Teams
   admin.post(`${C}/teams`, act(async (id, b, by) => {
     await engine.comp(id);
-    const names = (Array.isArray(b.names) ? b.names : [b.name]).map((n) => text(n, 60, 'Team name'));
-    if (!names.length || names.length > 100) throw new HttpError(400, 'Add between 1 and 100 teams.');
+    // Each team may bring its own username and password; whatever is left out is generated.
+    const list = (Array.isArray(b.teams) ? b.teams : (Array.isArray(b.names) ? b.names : [b.name]).map((name) => ({ name })))
+      .map((t) => { const name = text(t?.name, 60, 'Team name'); return { name, username: t.username ? userName(t.username) : null, password: t.password ? chosenPassword(t.password, name) : null }; });
+    if (!list.length || list.length > 100) throw new HttpError(400, 'Add between 1 and 100 teams.');
     const made = [];
-    for (const name of names) {
+    for (const { name, username, password: own } of list) {
       const base = (name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20) || 'team').padEnd(3, '0');
-      const password = generatePassword(); made.push({ name, base, password, pw: await hashPassword(password) });
+      const password = own ?? generatePassword(); made.push({ name, base, chosen: username, password, pw: await hashPassword(password) });
     }
     await db.tx(async () => {
       const c = await engine.comp(id);
-      for (const m of made) {
+      // Chosen usernames are placed first, so a generated one can never take them.
+      for (const m of [...made].sort((p, q) => !!q.chosen - !!p.chosen)) {
         if (await db.get('SELECT 1 FROM teams WHERE comp_id = ? AND name = ?', id, m.name)) throw new HttpError(409, `A team called "${m.name}" already exists.`);
-        m.username = m.base; for (let i = 2; await taken(m.username); i++) m.username = `${m.base}${i}`;
+        if (m.chosen) { await unique(m.chosen); m.username = m.chosen; } else { m.username = m.base; for (let i = 2; await taken(m.username); i++) m.username = `${m.base}${i}`; }
         const tid = await db.insert('INSERT INTO teams(comp_id,name,username,pw,cash,created_at) VALUES(?,?,?,?,?,?)', id, m.name, m.username, m.pw, c.status === 'setup' ? 0 : c.config.initialCapital, Date.now());
         await engine.audit(id, by, 'team_created', { team: m.name, username: m.username, teamId: tid });
       }
@@ -186,7 +190,9 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   const teamOf = async (id, tid) => { const t = await db.get('SELECT * FROM teams WHERE id = ? AND comp_id = ?', intId(tid), id); if (!t) throw new HttpError(404, 'Team not found.'); return t; };
   admin.patch(`${C}/teams/:tid`, act(async (id, b, by, req) => {
     const t = await teamOf(id, req.params.tid);
+    const pw = b.password ? await hashPassword(chosenPassword(b.password, t.name)) : null;
     await db.tx(async () => {
+      if (pw) { await db.run('UPDATE teams SET pw = ? WHERE id = ?', pw, t.id); await auth.revoke('team', t.id); await engine.audit(id, by, 'team_password_set', { team: t.name }); }
       if (b.name !== undefined) {
         const name = text(b.name, 60, 'Team name');
         if (await db.get('SELECT 1 FROM teams WHERE comp_id = ? AND name = ? AND id <> ?', id, name, t.id)) throw new HttpError(409, 'That team name is taken.');

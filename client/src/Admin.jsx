@@ -130,15 +130,22 @@ function Exposure(ctx) {
 }
 const Cell = ({ children }) => children;
 
+/** One team per line: a name, optionally followed by a username and a password, split by commas or tabs. */
+const teamLines = (raw) => (raw ?? '').split('\n').map((l) => l.trim()).filter(Boolean).map((line) => {
+  const [name, username, password, ...rest] = line.split(line.includes('\t') ? '\t' : ',').map((x) => x.trim());
+  if (rest.length) throw new Error(`"${name}" has too many parts. Write: team name, username, password.`);
+  return { name, username, password };
+});
 function TeamsTab({ s, c, post, setCreds, setTeam }) {
   const [modal, setModal] = useState(null), done = (r) => { setModal(null); if (r?.credentials) setCreds(r.credentials); };
   return (
-    <Panel title="Teams" flush actions={<button type="button" className="primary" onClick={() => setModal('add')}>Add teams</button>}>
+    <Panel title="Teams" flush actions={<><button type="button" onClick={() => setModal('one')}>Add one team</button><button type="button" className="primary" onClick={() => setModal('add')}>Add teams</button></>}>
       <table className="grid"><thead><tr><th>Team</th><th className="l">Username</th><th>Status</th><th>Sign-ins</th><th>Last sign-in</th><th>Actions</th></tr></thead><tbody>{s.teams.map((t) => <tr key={t.id} className={t.active ? '' : 'dim'}><th><button type="button" className="textlink" onClick={() => setTeam(t.id)}>{t.name}</button></th><td className="l">{t.username}</td><td><span className={`pill ${t.online ? 'on' : 'off'}`}>{!t.active ? 'Disabled' : t.online ? 'Connected' : 'Offline'}</span></td><td>{t.loginCount}</td><td>{dateTime(t.lastLogin)}</td>
         <td><div className="row end"><button type="button" onClick={() => setModal(t)}>Edit</button><Act confirm="Issue a new password?" run={() => post(`/teams/${t.id}/password`)} onDone={done}>Reset password</Act><Act confirm={t.active ? 'Sign out and disable?' : undefined} run={() => post(`/teams/${t.id}`, { active: !t.active }, 'PATCH')}>{t.active ? 'Disable' : 'Reactivate'}</Act>{c.status === 'setup' && <Act confirm="Delete this team?" run={() => post(`/teams/${t.id}`, undefined, 'DELETE')}>Delete</Act>}</div></td></tr>)}</tbody></table>
       {!s.teams.length && <Empty>No teams yet. Paste a list of names and the platform issues a username and password for each.</Empty>}
-      {modal === 'add' && <Modal title="Add teams" onClose={() => setModal(null)}><Form submit="Create teams and passwords" fields={[{ key: 'names', label: 'Team names, one per line', type: 'textarea', rows: 10, placeholder: 'Team Alpha\nTeam Beta' }]} onSubmit={(v) => post('/teams', { names: (v.names ?? '').split('\n').map((n) => n.trim()).filter(Boolean) })} onDone={done} /></Modal>}
-      {modal?.id && <Modal title={`Edit ${modal.name}`} onClose={() => setModal(null)}><Form submit="Save" initial={{ name: modal.name, username: modal.username }} fields={[{ key: 'name', label: 'Team name' }, { key: 'username', label: 'Username' }]} onSubmit={(v) => post(`/teams/${modal.id}`, v, 'PATCH')} onDone={done} /></Modal>}
+      {modal === 'add' && <Modal title="Add teams" onClose={() => setModal(null)}><Form submit="Create teams" fields={[{ key: 'names', label: 'One team per line', type: 'textarea', rows: 10, placeholder: 'Team Alpha\nTeam Beta, beta, their-password', hint: 'Write only the names and the site creates a username and password for each. To choose your own, write: team name, username, password. You can paste three columns from Excel.' }]} onSubmit={async (v) => post('/teams', { teams: teamLines(v.names) })} onDone={done} /></Modal>}
+      {modal === 'one' && <Modal title="Add one team" onClose={() => setModal(null)}><Form submit="Create team" fields={[{ key: 'name', label: 'Team name' }, { key: 'username', label: 'Username', hint: 'Leave empty to have one created.' }, { key: 'password', label: 'Password', hint: 'At least 8 characters. Leave empty to have one created.' }]} onSubmit={(v) => post('/teams', { teams: [v] })} onDone={done} /></Modal>}
+      {modal?.id && <Modal title={`Edit ${modal.name}`} onClose={() => setModal(null)}><Form submit="Save" initial={{ name: modal.name, username: modal.username }} fields={[{ key: 'name', label: 'Team name' }, { key: 'username', label: 'Username' }, { key: 'password', label: 'New password', hint: 'Leave empty to keep the current one. A new one signs the team out everywhere.' }]} onSubmit={(v) => post(`/teams/${modal.id}`, v, 'PATCH')} onDone={done} /></Modal>}
     </Panel>
   );
 }
