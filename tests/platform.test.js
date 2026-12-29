@@ -1,0 +1,176 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { arena } from './helpers.js';
+import { allocateNews } from '../server/engine.js';
+import { readTable } from '../server/files.js';
+
+const run = (name, n, config, fn) => test(name, async () => { const x = await arena(n, config); try { await fn(x); } finally { await x.stop(); } });
+
+test('news allocation is balanced, unique within a hand and varied across teams', () => {
+  for (let k = 0; k < 50; k++) {
+    const teams = Array.from({ length: 15 }, (_, i) => i + 1), cards = Array.from({ length: 10 }, (_, i) => i + 100), hands = Object.values(allocateNews(teams, cards, 4));
+    assert.ok(hands.every((h) => h.length === 4 && new Set(h).size === 4));
+    const use = cards.map((c) => hands.filter((h) => h.includes(c)).length);
+    assert.deepEqual([...new Set(use)], [6], '15 x 4 / 10 = every card used exactly 6 times');
+    assert.equal(new Set(hands.map((h) => h.sort().join())).size, 15);
+  }
+});
+
+run('15 teams log in at once; roles are enforced on the server', 15, {}, async (x) => {
+  await x.admin.post(`${x.A}/start`);
+  const views = await Promise.all(x.teams.map(x.view));
+  assert.equal(new Set(views.map((v) => v.team.id)).size, 15);
+  for (const u of ['state', 'news', 'snapshots', 'activity', 'export']) assert.equal((await x.teams[0].get(`${x.A}/${u}`)).status, 403);
+  assert.equal((await x.teams[0].post(`${x.A}/advance`)).status, 403);
+  assert.equal((await x.teams[0].get('/api/admin/backup')).status, 403);
+  assert.equal((await x.client().get('/api/team/state')).status, 401);
+  assert.equal((await x.admin.get('/api/team/state')).status, 403);
+  assert.equal((await x.teams[0].call('POST', '/api/team/submit', {}, { 'X-Trade-Storm': '0' })).status, 403, 'cross-site style request');
+  assert.equal((await x.client().login(x.teams[0].username, 'wrong')).status, 401);
+  assert.ok(!(await x.db.get('SELECT pw FROM teams')).pw.includes(x.teams[0].password));
+});
+
+run('future prices, unreleased news and other teams’ data never reach a team', 3, {}, async (x) => {
+  await x.admin.post(`${x.A}/start`);
+  assert.equal((await x.view(x.teams[0])).news.length, 0);
+  await x.admin.post(`${x.A}/news/allocate`, { day: 1 });
+  assert.equal((await x.view(x.teams[0])).news.length, 0, 'previewed allocations stay hidden');
+  await x.to('INITIAL_ORDERS');
+  await x.submit(x.teams[1], 1, 'initial', { RELI: { buy: 77 } });
+  let v = await x.view(x.teams[0]);
+  assert.equal(v.news.length, 4);
+  assert.ok(v.assets.every((a) => a.history.length === 1));
+  assert.equal(v.disclosures.length, 0, 'nothing is disclosed while the window is open');
+  await x.next(); assert.equal((await x.view(x.teams[0])).disclosures.length, 0, 'frozen, not yet revealed');
+  await x.next(); v = await x.view(x.teams[0]);
+  assert.deepEqual(v.disclosures.find((d) => d.team === 'Team 2').orders, x.O({ RELI: { buy: 77 } }));
+  assert.deepEqual(Object.keys(v.disclosures[0]).sort(), ['day', 'orders', 'source', 'team', 'teamId']);
+  assert.equal(v.leaderboard, null);
+  const all = (await x.admin.get(`${x.A}/news`)).data, mine = new Set(v.news.map((n) => n.id)), json = JSON.stringify(v);
+  for (const c of all.cards.filter((c) => !mine.has(c.id) && !v.news.some((n) => n.headline === c.headline))) assert.ok(!json.includes(`"id":${c.id},"day"`));
+  // Re-login and refresh keep the same cards.
+  const again = x.client(); await again.login(x.teams[0].username, x.teams[0].password);
+  assert.deepEqual((await x.view(again)).news, v.news);
+  // Released news is final.
+  assert.equal((await x.admin.post(`${x.A}/news/allocate`, { day: 1 })).status, 409);
+  assert.equal((await x.admin.patch(`${x.A}/news/${v.news[0].id}`, { headline: 'x', content: 'y' })).status, 409);
+});
+
+run('order windows, private revisions, lock and simultaneous execution', 3, {}, async (x) => {
+  const [a, b, c] = x.teams;
+  await x.admin.post(`${x.A}/start`);
+  assert.equal((await x.submit(a, 1, 'initial', { RELI: { buy: 1 } })).status, 409, 'before the window');
+  await x.to('INITIAL_ORDERS');
+  assert.equal((await x.submit(a, 1, 'final', { RELI: { buy: 1 } })).status, 409, 'wrong stage');
+  await x.submit(a, 1, 'initial', { RELI: { buy: 10 } }); await x.submit(a, 1, 'initial', { RELI: { buy: 100 } });
+  await x.submit(b, 1, 'initial', { RELI: { buy: 200 } });
+  await c.put('/api/team/draft', { day: 1, stage: 'initial', orders: x.O({ RELI: { buy: 5 } }) });
+  await x.to('OBSERVATION');
+  assert.equal((await x.submit(a, 1, 'initial', {})).status, 409);
+  await x.to('FINAL_EDIT');
+  await x.submit(a, 1, 'final', { RELI: { buy: 50 }, GOLD: { short: 20 } });
+  const seen = (await x.view(b)).disclosures.find((d) => d.team === 'Team 1');
+  assert.deepEqual(seen.orders, x.O({ RELI: { buy: 100 } }), 'competitors still see the original');
+  assert.ok(!JSON.stringify(await x.view(b)).includes('"short":20'));
+  await x.to('ORDER_LOCK');
+  assert.equal((await x.submit(a, 1, 'final', {})).status, 409);
+  await assert.rejects(x.db.run(`UPDATE order_snapshots SET orders = '{}'`), /immutable/);
+  // Two organisers press Execute at the same moment.
+  const both = await Promise.all([1, 2, 3].map(() => x.admin.post(`${x.A}/advance`, { day: 1, phase: 'ORDER_LOCK' })));
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409, 409]);
+  const [va, vb, vc] = await Promise.all([a, b, c].map(x.view)), R = x.sym.RELI.id, G = x.sym.GOLD.id;
+  assert.equal(va.account.positions[R].long, 50); assert.equal(va.account.positions[G].short, 20);
+  assert.equal(vb.account.positions[R].long, 200, 'an unconfirmed team keeps its submitted intent');
+  assert.deepEqual(vc.account.positions, {}, 'an unsubmitted draft never trades');
+  assert.equal(va.trades[0].price, 250000, 'day 1 trades at the day 0 price'); assert.equal(vb.trades[0].price, 250000);
+  await assert.rejects(x.db.run(`INSERT INTO executions VALUES(${x.id},1,0)`), /duplicate key|unique/);
+  await assert.rejects(x.db.run(`INSERT INTO trades(comp_id,team_id,day,asset_id,side,qty,price,value,realised,cash_after,source,reason,actor,at) SELECT comp_id,team_id,day,asset_id,side,qty,price,value,realised,cash_after,source,reason,actor,at FROM trades LIMIT 1`), /duplicate key|unique/);
+});
+
+run('repeated submits are recorded once and invalid orders are refused', 1, {}, async (x) => {
+  const [a] = x.teams; await x.admin.post(`${x.A}/start`); await x.to('INITIAL_ORDERS');
+  await Promise.all(Array.from({ length: 5 }, () => x.submit(a, 1, 'initial', { RELI: { buy: 10 } })));
+  assert.equal((await x.db.get('SELECT COUNT(*) n FROM submissions')).n, 1);
+  for (const o of [{ RELI: { buy: 1e6 } }, { RELI: { sell: 1 } }, { GOLD: { cover: 1 } }]) assert.equal((await x.submit(a, 1, 'initial', o)).status, 422);
+  for (const o of [{ RELI: { buy: -1 } }, { RELI: { buy: 1.5 } }]) assert.equal((await x.submit(a, 1, 'initial', o)).status, 400);
+  assert.equal((await a.post('/api/team/submit', { day: 1, stage: 'initial', orders: { 99999: { buy: 1 } } })).status, 422);
+  const r = await x.submit(a, 1, 'initial', { GOLD: { short: 116 } }); // 8,35,200 x 1.2 > 10,00,000
+  assert.equal(r.status, 422); assert.equal(r.data.shortfall, 224_000); 
+});
+
+run('holdings carry forward: 100, 150, 150, 70 (spec section 8)', 1, { unconfirmedPolicy: 'none' }, async (x) => {
+  const [a] = x.teams, R = x.sym.RELI.id, plan = { 1: { buy: 100 }, 2: { buy: 50 }, 4: { sell: 80 } }, want = [100, 150, 150, 70];
+  await x.admin.post(`${x.A}/start`);
+  for (let d = 1; d <= 4; d++) {
+    await x.to('FINAL_EDIT', d); if (plan[d]) assert.equal((await x.submit(a, d, 'final', { RELI: plan[d] })).status, 200);
+    await x.to('MARKET_CLOSE', d); assert.equal((await x.view(a)).account.positions[R].long, want[d - 1]);
+  }
+  const v = await x.view(a);
+  assert.deepEqual(v.trades.map((t) => t.price), [250000, 254000, 257000], 'each day trades at the previous close');
+  const cost = 100 * 250000 + 50 * 254000; assert.equal(v.trades[2].realised, 80 * 257000 - Math.round((cost * 80) / 150));
+});
+
+for (const policy of ['auto', 'manual']) run(`margin breach with ${policy} policy`, 1, { marginPolicy: policy }, async (x) => {
+  const [a] = x.teams; await x.admin.post(`${x.A}/start`); await x.to('INITIAL_ORDERS');
+  // Nearly all cash is tied up, then the shorted asset rises 5% at the close.
+  assert.equal((await x.submit(a, 1, 'initial', { BTCM: { short: 60 }, RELI: { buy: 238 } })).status, 200);
+  await x.to('MARKET_CLOSE');
+  const t = (await x.state()).teams[0], ev = (await x.view(a)).marginEvents;
+  assert.equal(ev[0].type, 'breach');
+  if (policy === 'auto') {
+    assert.equal(t.portfolio.breached, false); assert.equal(ev[1].type, 'square_off');
+    const f = (await x.view(a)).trades.at(-1); assert.equal(f.source, 'square_off'); assert.equal(f.side, 'cover');
+  } else {
+    assert.equal(t.portfolio.breached, true);
+    assert.equal((await x.admin.post(`${x.A}/teams/${t.id}/square-off`, {})).status, 400, 'a reason is required');
+    assert.equal((await x.admin.post(`${x.A}/teams/${t.id}/square-off`, { reason: 'Margin call unpaid' })).status, 200);
+    const after = await x.state(); assert.equal(after.teams[0].portfolio.breached, false);
+    const snap = (await x.admin.get(`${x.A}/snapshots`)).data.at(-1).data; assert.equal(snap.shortValue, after.teams[0].portfolio.shortValue);
+  }
+});
+
+run('leaderboard privacy follows the organiser setting', 2, {}, async (x) => {
+  await x.admin.post(`${x.A}/start`); assert.equal((await x.view(x.teams[0])).leaderboard, null);
+  await x.admin.patch(`${x.A}/config`, { config: { leaderboard: 'ranks' } });
+  let l = (await x.view(x.teams[0])).leaderboard; assert.deepEqual(Object.keys(l.rows[0]).sort(), ['name', 'rank', 'teamId']);
+  await x.admin.patch(`${x.A}/config`, { config: { leaderboard: 'full' } }); assert.ok('equity' in (await x.view(x.teams[0])).leaderboard.rows[0]);
+});
+
+run('interventions need a reason and are audited; locked settings stay locked', 1, {}, async (x) => {
+  const tid = (await x.state()).teams[0].id;
+  await x.admin.post(`${x.A}/start`);
+  assert.equal((await x.admin.patch(`${x.A}/config`, { config: { initialCapital: 5 } })).status, 400);
+  assert.equal((await x.admin.patch(`${x.A}/config`, { config: { collateralPct: 150 } })).status, 409);
+  assert.equal((await x.admin.post(`${x.A}/teams/${tid}/cash`, { amount: 5000 })).status, 400);
+  assert.equal((await x.admin.post(`${x.A}/teams/${tid}/cash`, { amount: 5000, reason: 'Correction' })).status, 200);
+  assert.equal((await x.admin.post(`${x.A}/teams/${tid}/trade`, { assetId: x.sym.GOLD.id, side: 'buy', qty: 2, reason: 'Desk error' })).status, 200);
+  const cell = { assetId: x.sym.GOLD.id, day: 3, price: '7,350.50' };
+  assert.equal((await x.admin.put(`${x.A}/prices`, { prices: [cell] })).status, 400); assert.equal((await x.admin.put(`${x.A}/prices`, { prices: [cell], reason: 'Typo' })).status, 200);
+  assert.equal((await x.admin.put(`${x.A}/prices`, { prices: [{ ...cell, day: 0 }], reason: 'Typo' })).status, 409);
+  const types = (await x.admin.get(`${x.A}/activity`)).data.audit.map((a) => a.type);
+  for (const t of ['intervention_cash', 'intervention_trade', 'intervention_price']) assert.ok(types.includes(t));
+  // Disabling a team ends its session at once.
+  await x.admin.patch(`${x.A}/teams/${tid}`, { active: false }); assert.equal((await x.teams[0].get('/api/team/state')).status, 401);
+});
+
+run('sandbox and live data are separate', 1, {}, async (x) => {
+  const { id } = (await x.admin.post('/api/admin/competitions', { name: 'Live', mode: 'live', cloneFrom: x.id })).data, L = `/api/admin/c/${id}`;
+  const before = (await x.admin.get(`${L}/state`)).data; assert.equal(before.teams.length, 0); assert.equal(before.assets.length, 12);
+  assert.equal((await x.admin.post(`${L}/sample`)).status, 403);
+  await x.admin.post(`${x.A}/start`); await x.to('INITIAL_ORDERS'); await x.submit(x.teams[0], 1, 'initial', { RELI: { buy: 5 } }); await x.to('MARKET_CLOSE');
+  const { competition, ...after } = (await x.admin.get(`${L}/state`)).data, { competition: _c, ...b0 } = before; assert.deepEqual(after, b0);
+  assert.equal((await x.admin.post(`${L}/reset`)).status, 403);
+  assert.equal((await x.admin.post(`${x.A}/reset`)).status, 200); assert.equal((await x.state()).competition.status, 'setup'); assert.equal((await x.db.get('SELECT COUNT(*) n FROM trades')).n, 0);
+});
+
+run('prices and news round-trip through Excel and CSV', 1, {}, async (x) => {
+  const book = await x.admin.call('GET', `${x.A}/template/prices`); const rows = await readTable(Buffer.from(await (await fetch(`${x.base}${x.A}/template/prices`, { headers: { cookie: x.admin.cookie() } })).arrayBuffer()));
+  assert.equal(book.status, 200); assert.equal(rows.length, 12); assert.equal(rows[0]['day 7'], '2785');
+  const csv = 'Symbol,Name,Asset Class,Description,Day 0,Day 1\nRELI,"Reliance, Ltd",Indian equities,,"2,600.55",2700\nNEWA,New Asset,Alternatives,,10,11\n';
+  assert.deepEqual((await x.admin.post(`${x.A}/prices/import`, Buffer.from(csv))).data, { created: 1, updated: 1 });
+  const s = await x.state(); assert.equal(s.assets[0].prices[0], 260055); assert.equal(s.assets[0].name, 'Reliance, Ltd'); assert.ok(s.preflight.issues.some((i) => i.startsWith('NEWA')));
+  const broken = await x.admin.post(`${x.A}/prices/import`, Buffer.from('Symbol,Day 0\nRELI,1\nRELI,abc\n')); assert.equal(broken.status, 400); assert.match(broken.data.error, /Row 3/);
+  assert.equal((await x.state()).assets[0].prices[0], 260055, 'a failed import changes nothing');
+  assert.equal((await x.admin.post(`${x.A}/news/import`, Buffer.from('Day,Headline,Content,Asset\n2,H,"C, with comma",RELI\n'))).data.created, 1);
+});
+
