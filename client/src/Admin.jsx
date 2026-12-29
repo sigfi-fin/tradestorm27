@@ -1,0 +1,274 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { PHASES, PHASE_INDEX, phaseInfo } from '../../shared/phases.js';
+import { SIDES } from '../../shared/calc.js';
+import { api, useLive } from './api.js';
+import { Act, AllocationBars, DayLine, Empty, Form, Modal, Panel, PhaseRail, Spark, Stat, Tabs, Tag, TopBar, classColor, download } from './ui.jsx';
+import { MARGIN, PositionTable, Rivals } from './Team.jsx';
+import { SIDE, STATUS, dateTime, inr, pct, price, qty, ret, signed, time, tone } from './format.js';
+
+export default function Admin({ me, onSignOut }) {
+  const [list, setList] = useState(null), [id, setId] = useState(() => Number(localStorage.getItem('ts-comp')) || null), [modal, setModal] = useState(null);
+  const load = useCallback(async () => { const l = await api('GET', '/admin/competitions').catch(() => []); setList(l); setId((i) => (l.some((c) => c.id === i) ? i : l[0]?.id ?? null)); }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (id) localStorage.setItem('ts-comp', id); }, [id]);
+  const picker = <div className="picker"><select aria-label="Competition" value={id ?? ''} onChange={(e) => setId(Number(e.target.value))}>{list?.map((c) => <option key={c.id} value={c.id}>{c.name}{c.mode === 'sandbox' ? ' (sandbox)' : ''}</option>)}</select><button type="button" onClick={() => setModal('new')}>New</button><button type="button" className="quiet" onClick={() => setModal('account')}>Organisers</button></div>;
+  return (
+    <>
+      {id ? <Console key={id} id={id} me={me} picker={picker} onSignOut={onSignOut} reload={load} />
+        : <><TopBar who={me.name} onSignOut={onSignOut}>{picker}</TopBar><main className="page"><Panel title="Create your first competition"><p>Start with a sandbox to rehearse with sample data. When you are happy, create the live competition; you can copy settings, assets, prices and news across.</p><button type="button" className="primary" onClick={() => setModal('new')}>Create a competition</button></Panel></main></>}
+      {modal === 'new' && <Modal title="New competition" onClose={() => setModal(null)}><Form initial={{ name: 'Trade Storm', mode: 'sandbox', cloneFrom: '' }} submit="Create" fields={[{ key: 'name', label: 'Name' }, { key: 'mode', label: 'Type', type: 'select', options: [['sandbox', 'Sandbox, for testing'], ['live', 'Live competition']], hint: 'Sandbox and live competitions never share teams, orders or results.' }, { key: 'cloneFrom', label: 'Copy settings, assets, prices and news from', type: 'select', options: [['', 'Nothing, start empty'], ...(list ?? []).map((c) => [String(c.id), c.name + (c.mode === 'sandbox' ? ' (sandbox)' : '')])] }]} onSubmit={(v) => api('POST', '/admin/competitions', { ...v, cloneFrom: Number(v.cloneFrom) || undefined })} onDone={async (r) => { await load(); setId(r.id); setModal(null); }} /></Modal>}
+      {modal === 'account' && <Organisers me={me} onClose={() => setModal(null)} />}
+    </>
+  );
+}
+
+function Console({ id, me, picker, onSignOut, reload }) {
+  const A = `/admin/c/${id}`, live = useLive(`${A}/state`, `/pulse?c=${id}`), s = live.state;
+  const [tab, setTab] = useState('control'), [creds, setCreds] = useState(null), [team, setTeam] = useState(null);
+  const post = (url, body = {}, method = 'POST') => api(method, `${A}${url}`, body).then((r) => { live.refresh(); return r; });
+  if (!s) return <><TopBar who={me.name} live={live} onSignOut={onSignOut}>{picker}</TopBar><Empty>{live.error ?? 'Loading the control centre…'}</Empty></>;
+  const teams = s.teams.map((t) => ({ ...t, online: live.online ? live.online.includes(t.id) : t.online })), breached = teams.filter((t) => t.portfolio?.breached);
+  const ctx = { A, s: { ...s, teams }, c: s.competition, post, live, setCreds, setTeam, reload };
+  const tabs = [['control', 'Market control'], ['monitor', 'Live portfolios', breached.length], ['exposure', 'Exposure'], ['teams', 'Teams'], ['prices', 'Assets and prices'], ['news', 'News'], ['activity', 'Orders and ledger'], ['settings', 'Settings'], ['exports', 'Exports']];
+  const View = { control: Control, monitor: Monitor, exposure: Exposure, teams: TeamsTab, prices: Prices, news: NewsTab, activity: Activity, settings: Settings, exports: Exports }[tab];
+  return (
+    <>
+      <TopBar comp={s.competition} live={live} who={me.name} onSignOut={onSignOut}>{picker}</TopBar>
+      {s.competition.mode === 'sandbox' && <div className="sandbox">Sandbox competition. Its data is kept apart from every live competition.</div>}
+      <PhaseRail comp={s.competition} />
+      <Tabs tabs={tabs} value={tab} onChange={setTab} />
+      <main className="page">
+        {breached.length > 0 && <div className="banner alarm" role="alert"><strong>Margin breach</strong><span>{breached.map((t) => t.name).join(', ')}</span><button type="button" onClick={() => setTeam(breached[0].id)}>Review</button></div>}
+        <View {...ctx} />
+      </main>
+      {creds && <Credentials list={creds} onClose={() => setCreds(null)} />}
+      {team && <TeamDetail {...ctx} t={teams.find((t) => t.id === team)} onClose={() => setTeam(null)} />}
+    </>
+  );
+}
+
+function Control({ s, c, post, setTeam }) {
+  const active = s.teams.filter((t) => t.active), started = c.status !== 'setup', going = c.status === 'running' || c.status === 'paused';
+  const at = c.phase ? PHASE_INDEX[c.phase] : -1, last = at === PHASES.length - 1, stage = at >= PHASE_INDEX.INTENT_LOCKED ? 'final' : 'initial';
+  const next = last ? (c.day === c.days ? 'Finish competition' : `Start Day ${c.day + 1}`) : PHASES[at + 1]?.action;
+  const advance = () => post('/advance', { day: c.day, phase: c.phase }), got = (k) => active.filter((t) => t[k]).length;
+  const early = c.phase === 'INITIAL_ORDERS' || c.phase === 'FINAL_EDIT';
+  return (
+    <>
+      <div className="stats">
+        <Stat label="Status" value={STATUS[c.status]} /><Stat label="Active teams" value={active.length} note={`${active.filter((t) => t.online).length} connected now`} />
+        <Stat label="Initial submissions" value={`${got('initial')} / ${active.length}`} /><Stat label="Final confirmations" value={`${got('final')} / ${active.length}`} />
+        <Stat label="Pending now" value={going && ['INITIAL_ORDERS', 'FINAL_EDIT'].includes(c.phase) ? active.length - got(stage) : '–'} /><Stat label="Today’s execution" value={!started ? '–' : s.executed ? 'Done' : 'Not yet'} />
+      </div>
+      {!started && <Panel title="Before you start">
+        {s.preflight.issues.length ? <><p>Fix these first:</p><ul className="msgs bad">{s.preflight.issues.map((i) => <li key={i}>{i}</li>)}</ul></> : <p>Everything needed is in place. Starting locks prices, capital and trading rules.</p>}
+        {s.preflight.notes.length > 0 && <ul className="msgs warn">{s.preflight.notes.map((i) => <li key={i}>{i}</li>)}</ul>}
+        <div className="row">{c.mode === 'sandbox' && !s.assets.length && <Act run={() => post('/sample')}>Load sample assets, prices and news</Act>}<Act className="primary" disabled={s.preflight.issues.length > 0} confirm={`Start ${c.mode === 'live' ? 'the live competition' : 'the sandbox'}?`} run={() => post('/start')}>Start competition</Act></div>
+      </Panel>}
+      {going && <Panel title="Controls" actions={<span className="muted">{c.config.autoAdvance ? 'Phases change automatically when the timer ends' : 'Phases change only when you press the button'}</span>}>
+        <div className="row controls">
+          <Act key={`${c.day}${c.phase}`} className="primary big" run={advance} confirm={early && c.status === 'running' ? `Close this window early? ${next}` : last && c.day === c.days ? 'Finish for good?' : undefined}>{next}</Act>
+          {c.status === 'running' ? <Act className="big" run={() => post('/pause')}>Pause</Act> : <Act className="big go" run={() => post('/resume')}>Resume</Act>}
+          <span className="split" />{[[-60, '−1 min'], [-15, '−15 s'], [30, '+30 s'], [60, '+1 min'], [300, '+5 min']].map(([sec, l]) => <Act key={sec} run={() => post('/time', { seconds: sec })}>{l}</Act>)}
+          <span className="split" /><Act run={() => post('/config', { config: { autoAdvance: !c.config.autoAdvance } }, 'PATCH')}>{c.config.autoAdvance ? 'Switch to manual' : 'Switch to automatic'}</Act>
+        </div>
+        <ol className="steps">{PHASES.map((p, i) => <li key={p.key} className={i < at ? 'done' : i === at ? 'at' : ''}><b>{p.action}</b><span>{p.sim}</span><span>{c.config.durations[p.key] ? `${c.config.durations[p.key]} s` : c.config.autoAdvance ? 'Passes straight through' : 'No limit'}</span></li>)}</ol>
+      </Panel>}
+      {c.status === 'finished' && <Panel title="Final result"><p>The winner is <strong>{s.leaderboard.filter((r) => r.rank === 1).map((r) => r.name).join(' and ')}</strong>. Full results are under Exports.</p></Panel>}
+      {started && <Leaderboard s={s} c={c} post={post} />}
+      <Panel title="Team activity" flush><table className="grid"><thead><tr><th>Team</th><th>Connection</th><th>Initial intent</th><th>Final orders</th><th>Last sign-in</th></tr></thead><tbody>{s.teams.map((t) => <tr key={t.id} className={t.active ? '' : 'dim'}><th><button type="button" className="textlink" onClick={() => setTeam(t.id)}>{t.name}</button></th><td><span className={`pill ${t.online ? 'on' : 'off'}`}>{!t.active ? 'Disabled' : t.online ? 'Connected' : 'Offline'}</span></td><td>{t.initial ? `Received ${time(t.initial.at)}` : <span className="muted">Pending</span>}</td><td>{t.final ? `Confirmed ${time(t.final.at)}` : <span className="muted">Pending</span>}</td><td>{dateTime(t.lastLogin)}</td></tr>)}</tbody></table>{!s.teams.length && <Empty>No teams yet. Add them under Teams.</Empty>}</Panel>
+    </>
+  );
+}
+const WINNER = { portfolio_value: 'Highest portfolio value', realised_pnl: 'Highest realised P&L', risk_adjusted: 'Best risk-adjusted daily return' };
+function Leaderboard({ s, c, post }) {
+  const vis = c.config.leaderboard, risk = c.config.winner === 'risk_adjusted';
+  return <Panel title="Leaderboard" flush actions={<><span className="muted">Teams see:</span><div className="seg">{[['hidden', 'Nothing'], ['ranks', 'Ranks only'], ['full', 'Ranks and values']].map(([k, l]) => <Act key={k} aria-pressed={vis === k} confirm={k !== 'hidden' && vis !== k ? 'Reveal to all teams?' : undefined} run={() => post('/config', { config: { leaderboard: k } }, 'PATCH')}>{l}</Act>)}</div></>}>
+    <table className="grid"><thead><tr><th>Rank</th><th className="l">Team</th><th>Portfolio value</th><th>Last day</th><th>Since start</th><th>Realised P&L</th>{risk && <th>Risk-adjusted</th>}</tr></thead><tbody>{s.leaderboard.map((r) => <tr key={r.teamId}><th>{r.rank}</th><td className="l">{r.name}</td><td>{inr(r.equity)}</td><td className={tone(r.dailyReturn)}>{ret(r.dailyReturn)}</td><td className={tone(r.cumReturn)}>{ret(r.cumReturn)}</td><td className={tone(r.realised)}>{signed(r.realised)}</td>{risk && <td>{r.riskAdj.toFixed(3)}</td>}</tr>)}</tbody></table><p className="note">Winning criterion: {WINNER[c.config.winner].toLowerCase()}.</p></Panel>;
+}
+
+/** Live values or any saved end-of-day snapshot, in one shape. */
+function useBook({ A, s, live }) {
+  const [day, setDay] = useState('live'), [team, setTeam] = useState(''), [snaps, setSnaps] = useState([]);
+  useEffect(() => { api('GET', `${A}/snapshots`).then(setSnaps).catch(() => {}); }, [A, live.state?.version]);
+  const rows = (day === 'live' ? s.teams.filter((t) => t.portfolio).map((t) => ({ id: t.id, name: t.name, p: t.portfolio })) : snaps.filter((x) => x.day === Number(day)).map((x) => ({ id: x.teamId, name: s.teams.find((t) => t.id === x.teamId)?.name, p: { ...x.data, rank: x.rank } }))).filter((r) => !team || r.id === Number(team));
+  const filters = <><select aria-label="Trading day" value={day} onChange={(e) => setDay(e.target.value)}><option value="live">Live now</option>{s.snapshotDays.map((d) => <option key={d} value={d}>{d ? `End of Day ${d}` : 'Start'}</option>)}</select><select aria-label="Team" value={team} onChange={(e) => setTeam(e.target.value)}><option value="">All teams</option>{s.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></>;
+  return { rows, filters, snaps, day };
+}
+const heat = (v) => (v ? { background: `color-mix(in srgb, ${v > 0 ? '#338ced' : '#e66767'} ${Math.min(60, 8 + Math.abs(v) * 0.7)}%, transparent)` } : undefined);
+
+function Monitor(ctx) {
+  const { s, setTeam } = ctx, { rows, filters } = useBook(ctx), [cls, setCls] = useState(''), [asset, setAsset] = useState(''), [unit, setUnit] = useState('pct');
+  if (s.competition.status === 'setup') return <Panel title="Live portfolios"><Empty>Portfolios appear once the competition starts.</Empty></Panel>;
+  const cols = s.assets.filter((a) => (!cls || a.classId === Number(cls)) && (!asset || a.id === Number(asset)));
+  const cell = (r, k) => (!r ? '–' : unit === 'pct' ? pct(k) : inr(r));
+  return (
+    <>
+      <div className="filters">{filters}<select aria-label="Asset class" value={cls} onChange={(e) => { setCls(e.target.value); setAsset(''); }}><option value="">All asset classes</option>{s.classes.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}</select><select aria-label="Asset" value={asset} onChange={(e) => setAsset(e.target.value)}><option value="">All assets</option>{s.assets.filter((a) => !cls || a.classId === Number(cls)).map((a) => <option key={a.id} value={a.id}>{a.symbol}</option>)}</select><div className="seg"><button type="button" aria-pressed={unit === 'pct'} onClick={() => setUnit('pct')}>% of portfolio</button><button type="button" aria-pressed={unit === 'inr'} onClick={() => setUnit('inr')}>₹</button></div></div>
+      <Panel title="Portfolios" flush><table className="grid"><thead><tr><th>Team</th><th>Portfolio value</th><th>Cash balance</th><th>Available cash</th><th>Reserved collateral</th><th>Long</th><th>Short</th><th>Gross</th><th>Net</th><th>Realised P&L</th><th>Unrealised P&L</th><th>Day</th><th>Since start</th></tr></thead><tbody>{rows.map(({ id, name, p }) => <tr key={id}><th><button type="button" className="textlink" onClick={() => setTeam(id)}>{name}</button>{p.breached && <Tag side="short">Breach</Tag>}</th><td>{inr(p.equity)}</td><td>{inr(p.cash)}</td><td className={p.available < 0 ? 'down' : ''}>{inr(p.available)}</td><td>{inr(p.collateral)}</td><td>{inr(p.longValue)}</td><td>{inr(p.shortValue)}</td><td>{inr(p.gross)}</td><td>{inr(p.net)}</td><td className={tone(p.realised)}>{signed(p.realised)}</td><td className={tone(p.unrealised)}>{signed(p.unrealised)}</td><td className={tone(p.dailyReturn)}>{ret(p.dailyReturn)}</td><td className={tone(p.cumReturn)}>{ret(p.cumReturn)}</td></tr>)}</tbody></table></Panel>
+      <Panel title="Team by asset" flush><table className="grid heat"><thead><tr><th>Team</th>{cols.map((a) => <th key={a.id} title={a.name}>{a.symbol}</th>)}</tr></thead><tbody>{rows.map(({ id, name, p }) => <tr key={id}><th>{name}</th>{cols.map((a) => { const r = p.rows[a.id], net = r ? r.longValue - r.shortValue : 0; return <td key={a.id} style={heat(r?.netPct)} title={r ? `${name}, ${a.symbol}: ${inr(net)} (${pct(r.netPct)})` : ''}>{cell(net, r?.netPct)}</td>; })}</tr>)}</tbody></table><p className="note">Blue is long, red is short. Percentages are of portfolio value.</p></Panel>
+      <Panel title="Team by asset class (net)" flush><table className="grid heat"><thead><tr><th>Team</th>{s.classes.filter((k) => !cls || k.id === Number(cls)).map((k) => <th key={k.id}>{k.name}</th>)}<th>Total commodities</th></tr></thead><tbody>{rows.map(({ id, name, p }) => <tr key={id}><th>{name}</th>{[...s.classes.filter((k) => !cls || k.id === Number(cls)).map((k) => p.exposure.classes[k.id]), p.exposure.commodity].map((e, i) => <td key={i} style={heat(e?.netPct)}>{cell(e?.net, e?.netPct)}</td>)}</tr>)}</tbody></table></Panel>
+    </>
+  );
+}
+
+function Exposure(ctx) {
+  const { s } = ctx, { rows, filters, snaps } = useBook(ctx), [measure, setMeasure] = useState('gross'), [limit, setLimit] = useState(''), [hist, setHist] = useState('commodity');
+  if (s.competition.status === 'setup') return <Panel title="Exposure"><Empty>Exposure appears once the competition starts.</Empty></Panel>;
+  const share = (v, e) => (e > 0 ? (v / e) * 100 : 0), cap = limit === '' ? null : Number(limit);
+  const two = (v, k, test) => <td className={test && cap !== null && Math.abs(k) >= cap ? 'over' : ''}>{v ? <>{pct(k)}<small>{inr(v)}</small></> : '–'}</td>;
+  const days = s.snapshotDays, name = hist === 'commodity' ? 'Total commodities' : s.classes.find((k) => k.id === Number(hist))?.name;
+  const M = { gross: 'Gross', net: 'Net', long: 'Long', short: 'Short' };
+  return (
+    <>
+      <div className="filters">{filters}<div className="seg">{Object.entries(M).map(([k, l]) => <button key={k} type="button" aria-pressed={measure === k} onClick={() => setMeasure(k)}>{l}</button>)}</div><label className="inline">Highlight at or above <input type="number" min="0" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder="20" /> %</label></div>
+      <Panel title={`${M[measure]} exposure by asset class`} flush><table className="grid two"><thead><tr><th>Team</th>{s.classes.map((k) => <th key={k.id}>{k.name}</th>)}<th>Total commodities</th><th>Cash balance</th><th>Available cash</th></tr></thead><tbody>{rows.map(({ id, name: n, p }) => <tr key={id}><th>{n}</th>{[...s.classes.map((k) => [k.id, p.exposure.classes[k.id]]), ['c', p.exposure.commodity]].map(([k, e]) => <Cell key={k}>{two(e?.[measure], e?.[`${measure}Pct`], true)}</Cell>)}{two(p.cash, share(p.cash, p.equity))}{two(p.available, share(p.available, p.equity))}</tr>)}</tbody></table><p className="note">Gross is long plus short. Net is long minus short. Percentages are of portfolio value, so a long and a short in the same class add up in gross and offset in net.</p></Panel>
+      <Panel title="Portfolio totals" flush><table className="grid two"><thead><tr><th>Team</th><th>Portfolio value</th><th>Long</th><th>Short</th><th>Gross</th><th>Net</th></tr></thead><tbody>{rows.map(({ id, name: n, p }) => <tr key={id}><th>{n}</th><td>{inr(p.equity)}</td>{['longValue', 'shortValue', 'gross', 'net'].map((k) => <Cell key={k}>{two(p[k], share(p[k], p.equity))}</Cell>)}</tr>)}</tbody></table></Panel>
+      <Panel title={`${M[measure]} exposure at each day’s close`} flush actions={<select aria-label="Asset class for history" value={hist} onChange={(e) => setHist(e.target.value)}><option value="commodity">Total commodities</option>{s.classes.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}</select>}><table className="grid"><thead><tr><th>{name}</th>{days.map((d) => <th key={d}>{d ? `Day ${d}` : 'Start'}</th>)}</tr></thead><tbody>{s.teams.map((t) => <tr key={t.id}><th>{t.name}</th>{days.map((d) => { const x = snaps.find((q) => q.teamId === t.id && q.day === d)?.data.exposure, e = hist === 'commodity' ? x?.commodity : x?.classes[hist], v = e?.[`${measure}Pct`]; return <td key={d} className={cap !== null && Math.abs(v) >= cap ? 'over' : ''} title={inr(e?.[measure])}>{v ? pct(v) : '–'}</td>; })}</tr>)}</tbody></table></Panel>
+    </>
+  );
+}
+const Cell = ({ children }) => children;
+
+function TeamsTab({ s, c, post, setCreds, setTeam }) {
+  const [modal, setModal] = useState(null), done = (r) => { setModal(null); if (r?.credentials) setCreds(r.credentials); };
+  return (
+    <Panel title="Teams" flush actions={<button type="button" className="primary" onClick={() => setModal('add')}>Add teams</button>}>
+      <table className="grid"><thead><tr><th>Team</th><th className="l">Username</th><th>Status</th><th>Sign-ins</th><th>Last sign-in</th><th>Actions</th></tr></thead><tbody>{s.teams.map((t) => <tr key={t.id} className={t.active ? '' : 'dim'}><th><button type="button" className="textlink" onClick={() => setTeam(t.id)}>{t.name}</button></th><td className="l">{t.username}</td><td><span className={`pill ${t.online ? 'on' : 'off'}`}>{!t.active ? 'Disabled' : t.online ? 'Connected' : 'Offline'}</span></td><td>{t.loginCount}</td><td>{dateTime(t.lastLogin)}</td>
+        <td><div className="row end"><button type="button" onClick={() => setModal(t)}>Edit</button><Act confirm="Issue a new password?" run={() => post(`/teams/${t.id}/password`)} onDone={done}>Reset password</Act><Act confirm={t.active ? 'Sign out and disable?' : undefined} run={() => post(`/teams/${t.id}`, { active: !t.active }, 'PATCH')}>{t.active ? 'Disable' : 'Reactivate'}</Act>{c.status === 'setup' && <Act confirm="Delete this team?" run={() => post(`/teams/${t.id}`, undefined, 'DELETE')}>Delete</Act>}</div></td></tr>)}</tbody></table>
+      {!s.teams.length && <Empty>No teams yet. Paste a list of names and the platform issues a username and password for each.</Empty>}
+      {modal === 'add' && <Modal title="Add teams" onClose={() => setModal(null)}><Form submit="Create teams and passwords" fields={[{ key: 'names', label: 'Team names, one per line', type: 'textarea', rows: 10, placeholder: 'Team Alpha\nTeam Beta' }]} onSubmit={(v) => post('/teams', { names: (v.names ?? '').split('\n').map((n) => n.trim()).filter(Boolean) })} onDone={done} /></Modal>}
+      {modal?.id && <Modal title={`Edit ${modal.name}`} onClose={() => setModal(null)}><Form submit="Save" initial={{ name: modal.name, username: modal.username }} fields={[{ key: 'name', label: 'Team name' }, { key: 'username', label: 'Username' }]} onSubmit={(v) => post(`/teams/${modal.id}`, v, 'PATCH')} onDone={done} /></Modal>}
+    </Panel>
+  );
+}
+function Credentials({ list, onClose }) {
+  const text = list.map((c) => `${c.name}\nUsername: ${c.username}\nPassword: ${c.password}`).join('\n\n'), csv = ['Team,Username,Password', ...list.map((c) => `"${c.name.replaceAll('"', '""')}",${c.username},${c.password}`)].join('\r\n');
+  return <Modal title="Sign-in details" onClose={onClose}><p>Save these now. Passwords are stored only in scrambled form, so they cannot be shown again; you can always issue a new one.</p><div className="scroll"><table className="grid creds"><thead><tr><th>Team</th><th className="l">Username</th><th>Password</th></tr></thead><tbody>{list.map((c) => <tr key={c.username}><th>{c.name}</th><td className="l">{c.username}</td><td className="l"><code>{c.password}</code></td></tr>)}</tbody></table></div><div className="row"><button type="button" className="primary" onClick={() => download('trade-storm-credentials.csv', csv)}>Download CSV</button><Act run={() => navigator.clipboard.writeText(text)}>Copy all</Act></div></Modal>;
+}
+function TeamDetail({ t, s, c, post, onClose }) {
+  if (!t) return null;
+  const p = t.portfolio, id = `/teams/${t.id}`;
+  return (
+    <Modal wide title={t.name} onClose={onClose}>
+      {!p ? <Empty>This team’s portfolio appears once the competition starts.</Empty> : <>
+        <div className="stats"><Stat label="Portfolio value" value={inr(p.equity)} note={`Rank ${p.rank}`} /><Stat label="Since start" value={ret(p.cumReturn)} tone={tone(p.cumReturn)} /><Stat label="Cash balance" value={inr(p.cash)} /><Stat label="Available cash" value={inr(p.available)} tone={p.available < 0 ? 'down' : ''} /><Stat label="Reserved collateral" value={inr(p.collateral)} /><Stat label="Short proceeds held" value={inr(p.restricted)} /></div>
+        <div className="scroll"><PositionTable v={p} assets={s.assets} /></div>
+        <h3>Allocation by asset class (net)</h3><AllocationBars rows={s.classes.map((k) => ({ key: k.id, name: k.name, value: p.exposure.classes[k.id].net || p.exposure.classes[k.id].gross, share: p.exposure.classes[k.id].netPct, color: classColor(s.classes, k.id) }))} />
+        <h3>Corrections</h3><p className="muted">For technical problems only. Every correction needs a reason and is written to the audit log.</p>
+        <div className="cols">
+          <div><h4>Book a trade at the current price</h4><Form submit="Book trade" initial={{ assetId: String(s.assets[0]?.id), side: 'buy' }} fields={[{ key: 'assetId', label: 'Asset', type: 'select', options: s.assets.map((a) => [String(a.id), a.symbol]) }, { key: 'side', label: 'Side', type: 'select', options: SIDES.map((x) => [x, SIDE[x]]) }, { key: 'qty', label: 'Quantity', type: 'number', min: 1 }, { key: 'reason', label: 'Reason' }]} onSubmit={(v) => post(`${id}/trade`, { ...v, assetId: Number(v.assetId), qty: Number(v.qty) })} onDone={onClose} /></div>
+          <div><h4>Adjust cash</h4><Form submit="Adjust cash" fields={[{ key: 'amount', label: 'Amount in ₹ (negative to deduct)', type: 'number', step: '0.01' }, { key: 'reason', label: 'Reason' }]} onSubmit={(v) => post(`${id}/cash`, { amount: Math.round(Number(v.amount) * 100), reason: v.reason })} onDone={onClose} /></div>
+          {p.breached && <div><h4>Force a square-off</h4><p className="muted">Covers the largest short first, only as far as needed. Short by {inr(-p.available)}.</p><Form submit="Square off now" fields={[{ key: 'reason', label: 'Reason' }]} onSubmit={(v) => post(`${id}/square-off`, v)} onDone={onClose} /></div>}
+        </div>
+      </>}
+      {c.status === 'setup' && <p className="muted">Username: {t.username}</p>}
+    </Modal>
+  );
+}
+
+const pickFile = (accept, run) => new Promise((ok, no) => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = async () => { try { ok(await run(await i.files[0].arrayBuffer())); } catch (e) { no(e); } }; i.oncancel = () => ok(null); i.click(); });
+const SHEETS = '.csv,.xlsx';
+
+function Prices({ A, s, c, post }) {
+  const setup = c.status === 'setup', open = setup && !c.pricesLocked, days = Array.from({ length: c.days + 1 }, (_, d) => d);
+  const [edit, setEdit] = useState({}), [modal, setModal] = useState(null), [view, setView] = useState(''), dirty = Object.keys(edit).length, chosen = s.assets.find((a) => a.id === Number(view)) ?? s.assets[0];
+  const list = () => Object.entries(edit).map(([k, v]) => { const [a, d] = k.split(':').map(Number); return { assetId: a, day: d, price: v }; });
+  const save = (reason) => post('/prices', { prices: list(), reason }, 'PUT').then(() => setEdit({}));
+  const fields = [{ key: 'symbol', label: 'Trading symbol' }, { key: 'name', label: 'Name' }, { key: 'classId', label: 'Asset class', type: 'select', options: s.classes.map((k) => [String(k.id), k.name]) }, { key: 'descr', label: 'Description', type: 'textarea', rows: 2, hint: 'Teams can read this.' }, { key: 'shortable', label: 'Can be sold short', type: 'checkbox' }];
+  return (
+    <>
+      <Panel flush title="Price matrix (₹)" actions={<>{dirty > 0 && (setup ? <Act className="primary" run={() => save()}>Save {dirty} change{dirty > 1 ? 's' : ''}</Act> : <button type="button" className="primary" onClick={() => setModal('reason')}>Save {dirty} change{dirty > 1 ? 's' : ''}</button>)}{open && <><button type="button" onClick={() => setModal('asset')}>Add asset</button><Act run={() => pickFile(SHEETS, (b) => post('/prices/import', b))}>Import CSV or Excel</Act></>}<a className="btn" href={`/api${A}/template/prices`}>Export Excel</a>{setup && <Act confirm={open ? 'Lock prices?' : undefined} run={() => post('/prices/lock', { locked: open })}>{open ? 'Lock prices' : 'Unlock prices'}</Act>}</>}>
+        <p className="note">{open ? 'Day 0 is the price at which Day 1 orders execute. Teams never receive a price before its market close.' : setup ? 'Prices are locked. Unlock to edit.' : 'Prices were locked at the start. A closing price that is still to come can be corrected with a reason.'}</p>
+        <table className="grid matrix"><thead><tr><th>Asset</th>{days.map((d) => <th key={d}>Day {d}</th>)}<th>Path</th><th>Total</th><th>Actions</th></tr></thead><tbody>{s.assets.map((a) => <tr key={a.id} className={a.active ? '' : 'dim'}><th>{a.symbol}<small>{a.name}</small></th>{days.map((d) => { const k = `${a.id}:${d}`, ok = setup ? open : d > c.closedDay && c.status !== 'finished'; return <td key={d} className={d <= c.closedDay && !setup ? 'past' : ''}><input inputMode="decimal" aria-label={`${a.symbol} day ${d}`} disabled={!ok} className={k in edit ? 'edited' : ''} value={edit[k] ?? (a.prices[d] ? a.prices[d] / 100 : '')} onChange={(e) => setEdit((o) => ({ ...o, [k]: e.target.value }))} /></td>; })}<td><Spark values={days.map((d) => a.prices[d])} /></td><td className={tone(a.prices[c.days] - a.prices[0])}>{a.prices[0] && a.prices[c.days] ? ret(a.prices[c.days] / a.prices[0] - 1) : '–'}</td>
+          <td><div className="row end">{open && <button type="button" onClick={() => setModal(a)}>Edit</button>}{c.status !== 'finished' && <Act run={() => post(`/assets/${a.id}`, { active: !a.active }, 'PATCH')}>{a.active ? 'Deactivate' : 'Activate'}</Act>}{open && <Act confirm="Delete?" run={() => post(`/assets/${a.id}`, undefined, 'DELETE')}>Delete</Act>}</div></td></tr>)}</tbody></table>
+        {!s.assets.length && <Empty>No assets yet. Add them one at a time, or import a sheet with the columns Symbol, Name, Asset Class, Description, Day 0 to Day {c.days}.</Empty>}
+      </Panel>
+      {chosen && <Panel title="Price path" actions={<select aria-label="Asset to preview" value={chosen.id} onChange={(e) => setView(e.target.value)}>{s.assets.map((a) => <option key={a.id} value={a.id}>{a.symbol}</option>)}</select>}><DayLine label={chosen.name} points={days.filter((d) => chosen.prices[d]).map((d) => ({ x: d, y: chosen.prices[d] }))} format={price} /></Panel>}
+      <Panel flush title="Asset classes" actions={setup && <button type="button" onClick={() => setModal('class')}>Add class</button>}><table className="grid"><thead><tr><th>Class</th><th>Counts towards total commodities</th><th>Assets</th><th>Actions</th></tr></thead><tbody>{s.classes.map((k) => <tr key={k.id}><th>{k.name}</th><td>{k.commodity ? 'Yes' : 'No'}</td><td>{s.assets.filter((a) => a.classId === k.id).length}</td><td><div className="row end">{setup && <><button type="button" onClick={() => setModal({ ...k, isClass: true })}>Edit</button><Act confirm="Delete?" run={() => post(`/classes/${k.id}`, undefined, 'DELETE')}>Delete</Act></>}</div></td></tr>)}</tbody></table></Panel>
+      {modal === 'reason' && <Modal title="Correct locked prices" onClose={() => setModal(null)}><Form submit="Save prices" fields={[{ key: 'reason', label: 'Reason, for the audit log' }]} onSubmit={(v) => save(v.reason)} onDone={() => setModal(null)} /></Modal>}
+      {(modal === 'asset' || modal?.symbol) && <Modal title={modal.symbol ? `Edit ${modal.symbol}` : 'Add asset'} onClose={() => setModal(null)}><Form submit="Save asset" initial={modal.symbol ? { ...modal, classId: String(modal.classId) } : { classId: String(s.classes[0]?.id), shortable: true }} fields={fields} onSubmit={({ symbol, name, classId, descr, shortable }) => post(modal.symbol ? `/assets/${modal.id}` : '/assets', { symbol, name, classId: Number(classId), descr, shortable }, modal.symbol ? 'PATCH' : 'POST')} onDone={() => setModal(null)} /></Modal>}
+      {(modal === 'class' || modal?.isClass) && <Modal title={modal.isClass ? 'Edit class' : 'Add class'} onClose={() => setModal(null)}><Form submit="Save class" initial={modal.isClass ? modal : {}} fields={[{ key: 'name', label: 'Name' }, { key: 'commodity', label: 'Counts towards total commodities', type: 'checkbox' }]} onSubmit={({ name, commodity }) => post(modal.isClass ? `/classes/${modal.id}` : '/classes', { name, commodity }, modal.isClass ? 'PATCH' : 'POST')} onDone={() => setModal(null)} /></Modal>}
+    </>
+  );
+}
+
+function useFetch(url, version) {
+  const [d, set] = useState(null);
+  useEffect(() => { let on = true; api('GET', url).then((x) => on && set(x)).catch(() => {}); return () => { on = false; }; }, [url, version]);
+  return d;
+}
+function NewsTab({ A, s, c, post }) {
+  const n = useFetch(`${A}/news`, s.version), [day, setDay] = useState(Math.max(1, c.day)), [modal, setModal] = useState(null);
+  if (!n) return <Empty>Loading news…</Empty>;
+  const days = Array.from({ length: c.days }, (_, i) => i + 1), cards = n.cards.filter((x) => x.day === day), rel = n.releases.find((r) => r.day === day), alloc = n.allocations.filter((a) => a.day === day), no = Object.fromEntries(cards.map((x, i) => [x.id, i + 1]));
+  const fields = [{ key: 'headline', label: 'Headline' }, { key: 'content', label: 'Detailed news', type: 'textarea', rows: 6 }, { key: 'assetId', label: 'Related asset', type: 'select', options: [['', 'None'], ...s.assets.map((a) => [String(a.id), a.symbol])], hint: 'Shown to teams on the card.' }, { key: 'classId', label: 'Related asset class', type: 'select', options: [['', 'None'], ...s.classes.map((k) => [String(k.id), k.name])] }];
+  const pack = (v) => ({ day, headline: v.headline, content: v.content, assetId: Number(v.assetId) || null, classId: Number(v.classId) || null });
+  return (
+    <>
+      <div className="filters"><div className="seg">{days.map((d) => <button key={d} type="button" aria-pressed={d === day} onClick={() => setDay(d)}>Day {d}<small> {s.newsCounts[d] ?? 0}</small></button>)}</div><a className="btn" href={`/api${A}/template/news`}>Import template</a><Act run={() => pickFile(SHEETS, (b) => post('/news/import', b))}>Import CSV or Excel</Act></div>
+      <Panel flush title={`Day ${day} news pool`} actions={<>{rel ? <span className="pill on">Released {time(rel.at)}</span> : <span className="muted">{cards.length} of {c.config.newsPerDay} cards</span>}{!rel && <button type="button" onClick={() => setModal('new')}>Add card</button>}</>}>
+        <table className="grid news"><thead><tr><th>#</th><th className="l">News</th><th>Related to</th><th>Teams holding it</th><th>Actions</th></tr></thead><tbody>{cards.map((x) => <tr key={x.id}><th>{no[x.id]}</th><td className="l wrap"><strong>{x.headline}</strong><br /><span className="muted">{x.content}</span></td><td>{[s.assets.find((a) => a.id === x.assetId)?.symbol, s.classes.find((k) => k.id === x.classId)?.name].filter(Boolean).join(', ') || '–'}</td><td>{alloc.filter((a) => a.newsId === x.id).length || '–'}</td><td><div className="row end">{!rel && <><button type="button" onClick={() => setModal(x)}>Edit</button><Act confirm="Delete?" run={() => post(`/news/${x.id}`, undefined, 'DELETE')}>Delete</Act></>}</div></td></tr>)}</tbody></table>{!cards.length && <Empty>No cards for this day yet.</Empty>}
+      </Panel>
+      <Panel flush title={rel ? 'Who received what' : 'Allocation preview'} actions={!rel && <Act disabled={cards.length < c.config.newsPerTeam || !s.teams.length} run={() => post('/news/allocate', { day })}>{alloc.length ? 'Shuffle again' : 'Generate allocation'}</Act>}>
+        {alloc.length ? <table className="grid"><thead><tr><th>Team</th>{Array.from({ length: c.config.newsPerTeam }, (_, i) => <th key={i}>Card {i + 1}</th>)}</tr></thead><tbody>{s.teams.map((t) => <tr key={t.id}><th>{t.name}</th>{alloc.filter((a) => a.teamId === t.id).map((a) => <td key={a.slot} className="l wrap">{no[a.newsId]}. {cards.find((x) => x.id === a.newsId)?.headline}</td>)}</tr>)}</tbody></table> : <Empty>{cards.length < c.config.newsPerTeam ? `Add at least ${c.config.newsPerTeam} cards first.` : 'Generate it here to check it, or leave it: it is drawn automatically at release.'}</Empty>}
+        <p className="note">{rel ? 'Allocations are final once released.' : 'Teams see nothing until you release the news from Market control. Editing the pool clears the preview.'}</p>
+      </Panel>
+      {modal && <Modal title={modal === 'new' ? `New card for Day ${day}` : 'Edit card'} onClose={() => setModal(null)}><Form submit="Save card" initial={modal === 'new' ? {} : { ...modal, assetId: String(modal.assetId ?? ''), classId: String(modal.classId ?? '') }} fields={fields} onSubmit={(v) => post(modal === 'new' ? '/news' : `/news/${modal.id}`, pack(v), modal === 'new' ? 'POST' : 'PATCH')} onDone={() => setModal(null)} /></Modal>}
+    </>
+  );
+}
+
+const SOURCE = { submitted: 'Submitted', carried_from_intent: 'Carried from intent', none: 'Nothing submitted' };
+const detail = (d) => Object.entries(d).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', ');
+function Activity({ A, s }) {
+  const a = useFetch(`${A}/activity`, s.version), [view, setView] = useState('intent'), [team, setTeam] = useState('');
+  const sym = useMemo(() => Object.fromEntries(s.assets.map((x) => [x.id, x.symbol])), [s.assets]), name = Object.fromEntries(s.teams.map((t) => [t.id, t.name]));
+  if (!a) return <Empty>Loading…</Empty>;
+  const mine = (r) => !team || (r.teamId ?? r.team_id) === Number(team), text = (o) => Object.entries(o).flatMap(([i, q]) => SIDES.filter((x) => q[x]).map((x) => <Tag key={i + x} side={x}>{SIDE[x]} {qty(q[x])} {sym[i]}</Tag>));
+  const pairs = a.orders.filter((o) => o.stage === 'initial' && mine(o)).reverse().map((o) => ({ o, f: a.orders.find((x) => x.stage === 'final' && x.day === o.day && x.teamId === o.teamId) }));
+  return (
+    <>
+      <div className="filters"><div className="seg">{[['intent', 'Disclosed intentions'], ['orders', 'Initial and final orders'], ['trades', 'Executed trades'], ['margin', 'Margin events'], ['audit', 'Audit log']].map(([k, l]) => <button key={k} type="button" aria-pressed={view === k} onClick={() => setView(k)}>{l}</button>)}</div>{view !== 'intent' && view !== 'audit' && <select aria-label="Team" value={team} onChange={(e) => setTeam(e.target.value)}><option value="">All teams</option>{s.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>}</div>
+      {view === 'intent' && <Rivals s={{ assets: s.assets, disclosures: a.orders.filter((o) => o.stage === 'initial').map((o) => ({ ...o, team: name[o.teamId] })) }} />}
+      {view === 'orders' && <Panel flush title="Initial and final orders"><table className="grid"><thead><tr><th>Day</th><th className="l">Team</th><th className="l">Initial intentions</th><th className="l">Final orders</th><th className="l">Final source</th><th>Changed</th></tr></thead><tbody>{pairs.map(({ o, f }) => <tr key={`${o.day}${o.teamId}`}><th>Day {o.day}</th><td className="l">{name[o.teamId]}</td><td className="l wrap">{Object.keys(o.orders).length ? text(o.orders) : SOURCE[o.source]}</td><td className="l wrap">{!f ? 'Not locked yet' : Object.keys(f.orders).length ? text(f.orders) : 'No trades'}</td><td className="l">{f ? SOURCE[f.source] : '–'}</td><td>{f ? (JSON.stringify(o.orders) === JSON.stringify(f.orders) ? 'No' : 'Yes') : '–'}</td></tr>)}</tbody></table>{!pairs.length && <Empty>No orders have been locked yet.</Empty>}</Panel>}
+      {view === 'trades' && <Panel flush title="Executed trades"><table className="grid"><thead><tr><th>Day</th><th className="l">Team</th><th className="l">Asset</th><th>Side</th><th>Quantity</th><th>Price</th><th>Value</th><th>Realised P&L</th><th>Source</th><th>Time</th></tr></thead><tbody>{a.trades.filter(mine).reverse().map((t) => <tr key={t.id}><th>Day {t.day}</th><td className="l">{name[t.teamId]}</td><td className="l">{sym[t.assetId]}</td><td><Tag side={t.side}>{SIDE[t.side]}</Tag></td><td>{qty(t.qty)}</td><td>{price(t.price)}</td><td>{inr(t.value)}</td><td className={tone(t.realised)}>{t.realised ? signed(t.realised) : '–'}</td><td title={t.reason ?? ''}>{{ order: 'Team order', square_off: 'Square-off', admin: `Correction by ${t.actor}` }[t.source]}</td><td>{time(t.at)}</td></tr>)}</tbody></table>{!a.trades.length && <Empty>No trades yet.</Empty>}</Panel>}
+      {view === 'margin' && <Panel flush title="Margin events"><table className="grid"><thead><tr><th>Day</th><th className="l">Team</th><th className="l">Event</th><th className="l">Detail</th><th>Time</th></tr></thead><tbody>{s.marginEvents.filter(mine).map((m) => <tr key={m.id}><th>Day {m.day}</th><td className="l">{name[m.team_id]}</td><td className="l">{MARGIN[m.type]}</td><td className="l wrap">{m.type === 'square_off' ? m.detail.trades.map((t) => `${SIDE[t.side]} ${qty(t.qty)} ${sym[t.assetId]}`).join(', ') : m.type === 'orders_rejected' ? m.detail.errors.join(' ') : `Short by ${inr(-Math.min(m.detail.available, 0))}`}</td><td>{time(m.at)}</td></tr>)}</tbody></table>{!s.marginEvents.length && <Empty>No margin events.</Empty>}</Panel>}
+      {view === 'audit' && <Panel flush title="Audit log"><table className="grid"><thead><tr><th>Time</th><th className="l">By</th><th className="l">Action</th><th className="l">Detail</th></tr></thead><tbody>{a.audit.map((x) => <tr key={x.id}><th>{dateTime(x.at)}</th><td className="l">{x.actor}</td><td className="l">{x.type.replaceAll('_', ' ')}</td><td className="l wrap muted">{detail(x.detail)}</td></tr>)}</tbody></table><p className="note">Latest 500 entries; money is in paise. The full log is in the export.</p></Panel>}
+    </>
+  );
+}
+
+function Settings({ s, c, post, reload }) {
+  const g = c.config, lock = c.status !== 'setup', init = () => ({ name: c.name, ...g, initialCapital: g.initialCapital / 100, durations: { ...g.durations } });
+  const [v, setV] = useState(init), [saved, setSaved] = useState(false);
+  const set = (k, x) => { setSaved(false); setV((o) => ({ ...o, [k]: x })); };
+  const num = (k, label, locked = true, hint) => <label key={k}><span>{label}</span><input type="number" min="0" disabled={locked && lock} value={v[k]} onChange={(e) => set(k, e.target.value === '' ? '' : Number(e.target.value))} />{hint && <small>{hint}</small>}</label>;
+  const sel = (k, label, options, locked, hint) => <label key={k}><span>{label}</span><select disabled={locked && lock} value={String(v[k])} onChange={(e) => set(k, { true: true, false: false }[e.target.value] ?? e.target.value)}>{options.map(([a, b]) => <option key={String(a)} value={String(a)}>{b}</option>)}</select>{hint && <small>{hint}</small>}</label>;
+  const save = async () => { const { name, ...config } = v; config.initialCapital = Math.round(v.initialCapital * 100); await post('/config', { name, config }, 'PATCH'); await reload(); setSaved(true); };
+  const perDay = PHASES.reduce((q, p) => q + (Number(v.durations[p.key]) || 0), 0);
+  return (
+    <>
+      {lock && <p className="muted">The competition has started, so capital, days, news counts and trading rules are fixed. Timings and visibility can still change; a new duration applies from the next time that phase begins.</p>}
+      <div className="cols">
+        <Panel title="Competition" className="form"><label><span>Name</span><input value={v.name} onChange={(e) => set('name', e.target.value)} /></label>{num('initialCapital', 'Starting capital per team (₹)')}{num('days', 'Trading days')}{num('plannedTeams', 'Number of teams planned')}{num('plannedAssets', 'Number of assets planned')}{num('newsPerDay', 'News cards per day')}{num('newsPerTeam', 'News cards per team per day')}</Panel>
+        <Panel title="Trading rules" className="form">{num('collateralPct', 'Short-selling collateral (%)', true, 'Of the market value of all open shorts. At least 100.')}{sel('allowShort', 'Short selling', [[true, 'Allowed'], [false, 'Not allowed']], true)}{num('maxAssetPct', 'Largest position in one asset (% of portfolio)', true, '0 means no limit.')}{num('maxOrderQty', 'Largest single order (units)', true, '0 means no limit.')}{sel('marginPolicy', 'If a team breaches margin at the close', [['auto', 'Square off automatically'], ['manual', 'Alert organisers to decide']])}{sel('unconfirmedPolicy', 'If a team does not confirm final orders', [['intent', 'Execute its initial intentions'], ['none', 'Execute nothing']])}</Panel>
+        <Panel title="Visibility and winner" className="form">{sel('leaderboard', 'Teams see on the leaderboard', [['hidden', 'Nothing'], ['ranks', 'Ranks only'], ['full', 'Ranks and values']])}{sel('winner', 'Winning criterion', Object.entries(WINNER))}{sel('autoAdvance', 'Phase changes', [[true, 'Automatic, when the timer ends'], [false, 'Manual, by an organiser']])}</Panel>
+        <Panel title="Real-time length of each phase (seconds)" className="form">{PHASES.map((p) => <label key={p.key} className="line"><span>{p.label}<small> {p.sim}</small></span><input type="number" min="0" value={v.durations[p.key]} onChange={(e) => set('durations', { ...v.durations, [p.key]: e.target.value === '' ? '' : Number(e.target.value) })} /></label>)}<small>{(perDay / 60).toFixed(1)} minutes per day, {Math.round((perDay * v.days) / 60)} minutes for {v.days} days. Zero passes straight through in automatic mode and waits for you in manual mode.</small></Panel>
+      </div>
+      <div className="row"><Act className="primary big" run={save}>Save settings</Act>{saved && <span className="up">Saved</span>}{c.mode === 'sandbox' && c.status !== 'setup' && <Act confirm="Erase all sandbox results?" run={() => post('/reset')}>Reset this sandbox</Act>}</div>
+      <p className="muted">Brokerage, transaction charges, market impact and slippage are zero by design.</p>
+    </>
+  );
+}
+const DATA = ['Teams', 'Assets', 'Price matrix', 'News', 'News allocations', 'Initial intentions', 'Final orders', 'Order changes', 'Executed trades', 'Daily holdings', 'Class allocations', 'Daily portfolios', 'Rankings', 'Margin events', 'Admin log'];
+function Exports({ A }) {
+  return <><Panel title="Everything in one Excel workbook"><p>One sheet per dataset, ready for judging and bonus-point checks.</p><a className="btn primary" href={`/api${A}/export`}>Download Excel workbook</a></Panel><Panel title="Single datasets as CSV"><div className="row">{DATA.map((d) => <a key={d} className="btn" href={`/api${A}/export?sheet=${encodeURIComponent(d)}`}>{d}</a>)}</div></Panel><Panel title="Full backup"><p>A complete copy of every competition, for recovery. It contains future prices and scrambled passwords, so keep it private. Take one before the event and after each trading day.</p><a className="btn" href="/api/admin/backup">Download backup</a></Panel></>;
+}
+function Organisers({ me, onClose }) {
+  const [list, setList] = useState([]), [made, setMade] = useState(null), [ok, setOk] = useState(false), load = () => api('GET', '/admin/admins').then(setList);
+  useEffect(() => { load(); }, []);
+  return <Modal title="Organiser accounts" onClose={onClose}><table className="grid"><tbody>{list.map((a) => <tr key={a.id}><th>{a.username}</th><td>{a.username === me.name ? 'You' : <Act confirm="Remove?" run={() => api('DELETE', `/admin/admins/${a.id}`).then(load)}>Remove</Act>}</td></tr>)}</tbody></table>
+    {made && <p className="msgs warn">Username <code>{made.username}</code>, password <code>{made.password}</code>. Save it now; it is not shown again.</p>}
+    <div className="cols"><div><h3>Add an organiser</h3><Form submit="Create account" fields={[{ key: 'username', label: 'Username' }]} onSubmit={(v) => api('POST', '/admin/admins', v)} onDone={(r) => { setMade(r); load(); }} /></div><div><h3>Change your password</h3><Form submit="Change password" fields={[{ key: 'password', label: 'New password', type: 'password', hint: 'At least 10 characters.' }]} onSubmit={(v) => api('POST', '/admin/password', v)} onDone={() => setOk(true)} />{ok && <p className="up">Password changed.</p>}</div></div></Modal>;
+}

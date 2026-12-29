@@ -1,0 +1,14 @@
+const n0 = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+const n2 = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const sgn = (v, s) => (v < 0 ? '−' : '') + s;
+export const qty = (v) => (v ? n0.format(v) : '–');
+export const inr = (p) => (p == null ? '–' : sgn(p, `₹${n0.format(Math.abs(p) / 100)}`));
+export const price = (p) => (p == null ? '–' : sgn(p, `₹${n2.format(Math.abs(p) / 100)}`));
+export const signed = (p) => (p > 0 ? '+' : '') + inr(p);
+export const pct = (v, d = 1) => (v == null || !Number.isFinite(v) ? '–' : sgn(Math.round(v * 10 ** d) / 10 ** d, `${Math.abs(v).toFixed(d)}%`));
+export const ret = (f) => (f == null ? '–' : (f > 0 ? '+' : '') + pct(f * 100, 2));
+export const tone = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+export const time = (t) => (t ? new Date(t).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '–');
+export const dateTime = (t) => (t ? new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '–');
+export const SIDE = { buy: 'Buy', sell: 'Sell', short: 'Short', cover: 'Cover' };
+export const STATUS = { setup: 'Not started', running: 'Running', paused: 'Paused', finished: 'Finished' };
