@@ -1,0 +1,49 @@
+# Admin guide
+
+## Prepare
+
+1. **Create a sandbox.** Press New and choose Sandbox. On Market control, load the sample data to see a full setup.
+2. **Settings.** Set capital, days, news counts, collateral, trading limits, timings and what happens on a margin breach. The page adds up the total running time.
+3. **Assets and prices.** Add assets by hand, or export the Excel sheet, fill it in and import it. Day 0 is the price for Day 1 trades. Press Lock prices when you are done.
+4. **News.** Add ten cards for each day, or import them with the template. Generate an allocation to preview it, or let the site draw one at release.
+5. **Teams.** Paste the team names, one per line. Download the usernames and passwords straight away, because they are shown once.
+6. **Rehearse** in the sandbox, reset it, then create the live competition and copy the setup from the sandbox. Teams are not copied, so create them again in the live one.
+
+Market control lists anything missing and will not start until it is fixed.
+
+## Run a day
+
+The large blue button always performs the next step. In automatic mode the steps happen when the timer ends.
+
+| Button | What happens |
+| --- | --- |
+| Start trading day | The day is announced |
+| Release news | Each team sees its own cards |
+| Open initial orders | Teams enter and submit intentions |
+| Close initial orders | Intentions are frozen permanently |
+| Reveal intentions | Every team sees every team's intentions |
+| Open final editing | Teams revise privately and confirm |
+| Lock orders | No more changes |
+| Execute orders | All valid orders trade at the previous close |
+| Close market | New prices, valuations, margin checks and the day's snapshot |
+
+- **Pause** freezes the clock for everyone. **Resume** continues from the same second.
+- **+1 min** and its neighbours change the current phase only. In manual mode an order window still shuts at zero; add time to reopen it.
+- A step set to 0 seconds passes straight through in automatic mode.
+
+## Watch
+
+- **Live portfolios**: every team's cash, collateral, profit and positions, now or at any day's close.
+- **Exposure**: gross, net, long and short by asset class, with money and percentage. Type 20 in the highlight box to spot teams at or above 20%. Use the last table for bonus points based on each day's close.
+- **Orders and ledger**: intentions, final orders, trades, margin events and the audit log.
+- **Leaderboard**: hidden from teams until you choose otherwise on Market control.
+
+## Fix problems
+
+Click a team's name to book a correcting trade, adjust its cash or force a square-off. Each needs a reason and is logged. A future closing price can also be corrected with a reason; a day that has closed is final.
+
+If a team loses its password, use Reset password under Teams. The old one stops working at once. A team can sign in on several laptops and its draft stays in step.
+
+## Finish
+
+After the last close press Finish competition. Under Exports, download the Excel workbook: rankings, daily portfolios, class allocations and everything needed for bonus points. Then download a backup.

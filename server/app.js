@@ -211,10 +211,6 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   admin.post(`${C}/teams/:tid/trade`, act(async (id, b, by, req) => await engine.adminTrade(id, intId(req.params.tid), b, b.reason, by)));
   admin.post(`${C}/teams/:tid/cash`, act(async (id, b, by, req) => await engine.adminCash(id, intId(req.params.tid), b.amount, b.reason, by)));
   admin.post(`${C}/teams/:tid/square-off`, act(async (id, b, by, req) => await engine.adminSquareOff(id, intId(req.params.tid), b.reason, by)));
-  admin.post(`${C}/teams/:tid/orders`, act(async (id, b, by, req) => {
-    const t = await teamOf(id, req.params.tid), reason = text(b.reason, 500, 'Reason');
-    await engine.submit(t.id, b, by); await engine.audit(id, by, 'intervention_orders', { team: t.name, day: b.day, stage: b.stage, orders: b.orders, reason });
-  }));
 
   // Asset classes, assets, prices
   const unlocked = async (id) => { const c = await setupOnly(id, 'Prices'); if (c.prices_locked) throw new HttpError(409, 'Prices are locked. Unlock them first.'); return c; };
@@ -339,7 +335,8 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
 
   app.use('/api', (_q, res) => res.status(404).json({ error: 'Not found.' }));
   if (distDir) {
-    app.use(express.static(distDir, { index: false, maxAge: '1h' }));
+    app.use('/assets', express.static(path.join(distDir, 'assets'), { immutable: true, maxAge: '1y' }));
+    app.use(express.static(distDir, { index: false }));
     app.get(/.*/, (_q, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(distDir, 'index.html')));
   }
   app.use((err, _req, res, _next) => {

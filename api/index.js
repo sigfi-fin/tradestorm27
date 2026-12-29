@@ -5,7 +5,11 @@ let ready;
 export default async function handler(req, res) {
   try {
     ready ??= boot({ hosted: true });
-    (await ready).app(req, res);
+    const { app } = await ready;
+    // Drop Vercel's own request helpers so that Express's are the only ones in play.
+    for (const k of ['body', 'query', 'cookies']) delete req[k];
+    for (const k of ['status', 'send', 'json', 'redirect']) delete res[k];
+    app(req, res);
   } catch (e) {
     ready = undefined; // try again on the next request, e.g. while a paused database wakes up
     console.error('Start-up failed:', e.message);

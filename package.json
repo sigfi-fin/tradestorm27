@@ -7,9 +7,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "vite build client --outDir ../dist --emptyOutDir",
+    "build": "vite build",
     "start": "node server/index.js",
-    "dev": "vite client",
+    "dev": "vite",
     "test": "node --test tests/*.test.js",
     "restore": "node server/restore.js"
   },
