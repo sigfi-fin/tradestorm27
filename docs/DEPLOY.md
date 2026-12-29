@@ -2,6 +2,10 @@
 
 This puts Trade Storm online on the free plans of Supabase (database) and Vercel (website). Both let you sign up with GitHub. Allow about 20 minutes.
 
+## How the SIGFi site was set up
+
+The live site uses a shorter route than the steps below. In Vercel, the `tradestorm27` project has a free Supabase database (`tradestorm27-db`, Mumbai) added from its **Storage** tab and connected to Production only. Vercel fills in `POSTGRES_URL` by itself, so there is no `DATABASE_URL` to copy. Only `ADMIN_PASSWORD` is typed by hand; the organiser username is `sigfi` unless `ADMIN_USERNAME` is set. Open the database from the same **Storage** tab. Use the steps below only to set up another copy by hand.
+
 ## 1. Create the database (Supabase)
 
 1. Sign in at [supabase.com](https://supabase.com) and create a new project. Choose the **Mumbai** region and save the database password it gives you. A password with only letters and digits avoids trouble in step 3.

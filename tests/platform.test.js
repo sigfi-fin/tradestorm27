@@ -110,7 +110,22 @@ run('holdings carry forward: 100, 150, 150, 70 (spec section 8)', 1, {}, async (
   const cost = 100 * 250000 + 50 * 254000; assert.equal(v.trades[2].realised, 80 * 257000 - Math.round((cost * 80) / 150));
 });
 
-for (const policy of ['auto', 'manual']) run(`margin breach with ${policy} policy`, 1, { marginPolicy: policy }, async (x) => {
+run('every short is covered at the closing price and never carries over', 2, {}, async (x) => {
+  const [a, b] = x.teams, G = x.sym.GOLD, R = x.sym.RELI.id; await x.admin.post(`${x.A}/start`); await x.to('FINAL_EDIT');
+  assert.equal((await x.submit(a, 1, 'final', { GOLD: { short: 20 }, RELI: { buy: 10 } })).status, 200);
+  await x.to('MARKET_OPEN'); assert.equal((await x.view(a)).account.positions[G.id].short, 20);
+  await x.to('MARKET_CLOSE');
+  const v = await x.view(a), t = v.trades.filter((z) => z.side === 'cover'); assert.equal(t.length, 1);
+  assert.deepEqual([t[0].qty, t[0].price, t[0].source, t[0].realised], [20, G.prices[1], 'day_end', 20 * (G.prices[0] - G.prices[1])]);
+  assert.equal(v.account.positions[G.id], undefined); assert.equal(v.account.positions[R].long, 10, 'long holdings carry over');
+  assert.equal(v.marginEvents.length, 0); assert.equal((await x.admin.get(`${x.A}/snapshots`)).data.at(-2).data.shortValue, 0);
+  assert.equal((await x.view(b)).trades.length, 0);
+  const team = (await x.state()).teams[0];
+  assert.equal((await x.admin.post(`${x.A}/teams/${team.id}/trade`, { assetId: G.id, side: 'short', qty: 1, reason: 'late short' })).status, 409);
+  await x.to('FINAL_EDIT', 2); assert.equal((await x.view(a)).trades.length, 3, 'nothing is covered twice');
+});
+
+for (const policy of ['auto', 'manual']) run(`margin breach with ${policy} policy`, 1, { marginPolicy: policy, closeShortsDaily: false }, async (x) => {
   const [a] = x.teams; await x.admin.post(`${x.A}/start`); await x.to('FINAL_EDIT');
   // Nearly all cash is tied up, then the shorted asset rises 5% at the close.
   assert.equal((await x.submit(a, 1, 'final', { BTCM: { short: 60 }, RELI: { buy: 238 } })).status, 200);

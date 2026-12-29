@@ -2,7 +2,7 @@
 // Every state change runs in one database transaction holding the competition's row lock.
 import crypto from 'node:crypto';
 import { PHASES, PHASE_INDEX, DEFAULT_DURATIONS } from '../shared/phases.js';
-import { normaliseOrders, evaluateOrders, applyTrade, valuePortfolio, isBreached, squareOff, exposures, cloneAccount, SIDES } from '../shared/calc.js';
+import { normaliseOrders, evaluateOrders, applyTrade, valuePortfolio, isBreached, squareOff, coverAllShorts, exposures, cloneAccount, SIDES } from '../shared/calc.js';
 
 export class HttpError extends Error {
   constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
@@ -12,7 +12,7 @@ const conflict = (m) => { throw new HttpError(409, m); };
 
 export const DEFAULT_CONFIG = {
   days: 7, initialCapital: 100_000_000, plannedTeams: 15, plannedAssets: 12, newsPerDay: 10, newsPerTeam: 4,
-  collateralPct: 120, allowShort: true, maxAssetPct: 0, maxOrderQty: 0,
+  collateralPct: 120, allowShort: true, closeShortsDaily: true, maxAssetPct: 0, maxOrderQty: 0,
   marginPolicy: 'auto',            // auto | manual
   unconfirmedPolicy: 'none',       // none | intent : what executes if a team never confirms final orders
   autoAdvance: true, durations: DEFAULT_DURATIONS,
@@ -22,12 +22,12 @@ export const DEFAULT_CONFIG = {
 export const DEFAULT_CLASSES = [
   ['Indian equities', 0], ['Sovereign debt', 0], ['Investment-grade debt', 0], ['High-yield debt', 0], ['Gold', 1], ['Crude oil', 1], ['Cryptocurrency', 0],
 ];
-const LOCKED_AFTER_START = ['days', 'initialCapital', 'plannedTeams', 'plannedAssets', 'newsPerDay', 'newsPerTeam', 'collateralPct', 'allowShort', 'maxAssetPct', 'maxOrderQty'];
+const LOCKED_AFTER_START = ['days', 'initialCapital', 'plannedTeams', 'plannedAssets', 'newsPerDay', 'newsPerTeam', 'collateralPct', 'allowShort', 'closeShortsDaily', 'maxAssetPct', 'maxOrderQty'];
 const num = (lo, hi, int = true) => (v) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi && (!int || Number.isInteger(v));
 const oneOf = (...xs) => (v) => xs.includes(v);
 const CONFIG_RULES = {
   days: num(1, 30), initialCapital: num(100, 1e12), plannedTeams: num(1, 100), plannedAssets: num(1, 200), newsPerDay: num(1, 100), newsPerTeam: num(0, 100),
-  collateralPct: num(100, 1000, false), allowShort: oneOf(true, false), maxAssetPct: num(0, 1000, false), maxOrderQty: num(0, 1e8),
+  collateralPct: num(100, 1000, false), allowShort: oneOf(true, false), closeShortsDaily: oneOf(true, false), maxAssetPct: num(0, 1000, false), maxOrderQty: num(0, 1e8),
   marginPolicy: oneOf('auto', 'manual'), unconfirmedPolicy: oneOf('intent', 'none'), autoAdvance: oneOf(true, false),
   leaderboard: oneOf('hidden', 'ranks', 'full'), winner: oneOf('portfolio_value', 'realised_pnl', 'risk_adjusted'),
   durations: (d) => d && typeof d === 'object' && PHASES.every((p) => num(0, 86400)(d[p.key])) && Object.keys(d).length === PHASES.length,
@@ -205,7 +205,12 @@ export function createEngine(db, { now = Date.now } = {}) {
     c.closed_day = c.day;
     const prices = await currentPrices(c);
     for (const t of await teams(c.id)) {
-      const v = valuePortfolio(await account(t.id), prices, c.config.collateralPct);
+      const acct = await account(t.id);
+      if (c.config.closeShortsDaily) {
+        const { trades } = coverAllShorts(acct, prices);
+        if (trades.length) await book(c, t.id, acct, trades, 'day_end', 'Shorts close at the end of each day', 'system');
+      }
+      const v = valuePortfolio(acct, prices, c.config.collateralPct);
       if (!isBreached(v)) continue;
       await marginEvent(c, t.id, 'breach', { policy: c.config.marginPolicy, ...brief(v) });
       if (c.config.marginPolicy === 'auto') await doSquareOff(c, t, prices, 'Margin breach at market close', 'system');
@@ -426,6 +431,7 @@ export function createEngine(db, { now = Date.now } = {}) {
     if (!SIDES.includes(side)) bad('Choose buy, sell, short or cover.');
     await db.tx(async () => {
       const c = await comp(id), t = await teamIn(c, teamId); started(c);
+      if (side === 'short' && c.config.closeShortsDaily && c.closed_day === c.day) conflict('The market has closed and all shorts were closed with it. Open a short on the next day.');
       const orders = parse({ [assetId]: { [side]: qty } });
       if (!Object.keys(orders).length) bad('Enter a quantity.');
       const acct = await account(teamId), ev = evaluateOrders(acct, orders, await currentPrices(c), await assetMap(id), c.config);

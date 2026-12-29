@@ -34,7 +34,7 @@ The large blue button always performs the next step. In automatic mode the steps
 ## Watch
 
 - **Live portfolios**: every team's cash, collateral, profit and positions, now or at any day's close.
-- **Exposure**: gross, net, long and short by asset class, with money and percentage. Type 20 in the highlight box to spot teams at or above 20%. Use the last table for bonus points based on each day's close.
+- **Exposure**: gross, net, long and short by asset class, with money and percentage. Type 20 in the highlight box to spot teams at or above 20%. Use the last table for bonus points based on each day's close. Shorts have already been closed by then, so to see short exposure look during **Market open**.
 - **Orders and ledger**: intentions, final orders, trades, margin events and the audit log.
 - **Leaderboard**: hidden from teams until you choose otherwise on Market control.
 

@@ -42,7 +42,7 @@ export function createViews(db, engine) {
     const draft = async (s) => { const d = await db.get('SELECT orders, rev, client, at FROM drafts WHERE team_id=? AND day=? AND stage=?', user.id, day, s); return d ? { ...d, orders: J(d.orders) } : null; };
     return {
       version: `${c.version}.${tv}`,
-      competition: { ...clock(c), rules: { collateralPct: c.config.collateralPct, allowShort: c.config.allowShort, maxAssetPct: c.config.maxAssetPct, maxOrderQty: c.config.maxOrderQty }, initialCapital: c.config.initialCapital, unconfirmedPolicy: c.config.unconfirmedPolicy, marginPolicy: c.config.marginPolicy },
+      competition: { ...clock(c), rules: { collateralPct: c.config.collateralPct, allowShort: c.config.allowShort, closeShortsDaily: c.config.closeShortsDaily, maxAssetPct: c.config.maxAssetPct, maxOrderQty: c.config.maxOrderQty }, initialCapital: c.config.initialCapital, unconfirmedPolicy: c.config.unconfirmedPolicy, marginPolicy: c.config.marginPolicy },
       team: { id: user.id, name: user.name },
       classes: (await engine.classes(c.id)).map(({ id, name, commodity }) => ({ id, name, commodity: !!commodity })),
       assets: setup ? [] : (await engine.assets(c.id)).filter((a) => a.active || held.has(a.id)).map((a) => ({ ...a, history: hist[a.id] ?? [], price: hist[a.id]?.[c.closed_day] })),
