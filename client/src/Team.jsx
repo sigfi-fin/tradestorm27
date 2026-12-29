@@ -81,7 +81,7 @@ function Trade({ s, live, news, onNews }) {
       {news.length > 0 && !done && <div className="ticker">{news.map((n) => <button type="button" key={n.id} onClick={onNews} title={n.content}><small>{n.asset ?? n.assetClass ?? 'Market'}</small>{n.headline}</button>)}</div>}
       <div className="terminal">
         <Panel title={stage === 'final' ? 'Final orders' : 'Order entry'} flush actions={<span className="muted">{stage ? O.saving : 'Order entry is closed'}</span>}>
-          <table className="orders"><thead><tr><th>Asset</th><th>Price</th><th>Long</th><th>Short</th><th>Value</th><th>Buy</th><th>Sell</th><th>Short</th>{!daily && <th>Cover</th>}<th>Order value</th><th>New qty</th><th>New value</th><th>Share</th></tr></thead>
+          <table className={`orders ${daily ? 'daily' : ''}`}><thead><tr><th>Asset</th><th>Price</th><th>Long</th><th>Short</th><th>Value</th><th>Buy</th><th>Sell</th><th>Short</th>{!daily && <th>Cover</th>}<th>Order value</th><th>New qty</th><th>New value</th><th>Share</th></tr></thead>
             <tbody>{s.classes.filter((k) => s.assets.some((a) => a.classId === k.id)).map((k) => <Fragment key={k.id}>
               <tr className="group"><th colSpan={daily ? 12 : 13}><i style={{ background: classColor(s.classes, k.id) }} />{k.name}</th></tr>
               {s.assets.filter((a) => a.classId === k.id).map((a) => {
