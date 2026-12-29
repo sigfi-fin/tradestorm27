@@ -4,7 +4,7 @@
 
 1. **Create a sandbox.** Press New and choose Sandbox. On Market control, load the sample data to see a full setup.
 2. **Settings.** Set capital, days, news counts, collateral, trading limits, timings and what happens on a margin breach. The page adds up the total running time.
-3. **Assets and prices.** Add assets by hand, or export the Excel sheet, fill it in and import it. Day 0 is the price for Day 1 trades. Press Lock prices when you are done.
+3. **Assets and prices.** Add assets by hand, or export the Excel sheet, fill it in and import it. Day 0 is the price for Day 1 trades. No price can be more than 20% away from the day before; the site refuses it and shows the allowed range. Press Lock prices when you are done.
 4. **News.** Add ten cards for each day, or import them with the template. Generate an allocation to preview it, or let the site draw one at release.
 5. **Teams.** Paste the team names, one per line. Download the usernames and passwords straight away, because they are shown once.
 6. **Rehearse** in the sandbox, reset it, then create the live competition and copy the setup from the sandbox. Teams are not copied, so create them again in the live one.

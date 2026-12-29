@@ -184,8 +184,20 @@ run('prices and news round-trip through Excel and CSV', 1, {}, async (x) => {
   const csv = 'Symbol,Name,Asset Class,Description,Day 0,Day 1\nRELI,"Reliance, Ltd",Indian equities,,"2,600.55",2700\nNEWA,New Asset,Alternatives,,10,11\n';
   assert.deepEqual((await x.admin.post(`${x.A}/prices/import`, Buffer.from(csv))).data, { created: 1, updated: 1 });
   const s = await x.state(); assert.equal(s.assets[0].prices[0], 260055); assert.equal(s.assets[0].name, 'Reliance, Ltd'); assert.ok(s.preflight.issues.some((i) => i.startsWith('NEWA')));
-  const broken = await x.admin.post(`${x.A}/prices/import`, Buffer.from('Symbol,Day 0\nRELI,1\nRELI,abc\n')); assert.equal(broken.status, 400); assert.match(broken.data.error, /Row 3/);
+  const broken = await x.admin.post(`${x.A}/prices/import`, Buffer.from('Symbol,Day 0\nRELI,2600\nRELI,abc\n')); assert.equal(broken.status, 400); assert.match(broken.data.error, /Row 3/);
   assert.equal((await x.state()).assets[0].prices[0], 260055, 'a failed import changes nothing');
   assert.equal((await x.admin.post(`${x.A}/news/import`, Buffer.from('Day,Headline,Content,Asset\n2,H,"C, with comma",RELI\n'))).data.created, 1);
 });
 
+
+run('no price may move more than 20% in a day, typed or imported', 1, {}, async (x) => {
+  const G = x.sym.GOLD, put = (cells, reason) => x.admin.put(`${x.A}/prices`, { reason, prices: cells.map(([day, price]) => ({ assetId: G.id, day, price })) });
+  const px = async () => (await x.state()).assets.find((a) => a.id === G.id).prices;
+  const before = await px();
+  for (const cell of [[1, '8640.01'], [1, '5759.99'], [7, '20000']]) { const r = await put([cell]); assert.equal(r.status, 400); assert.match(r.data.error, /at most 20% a day/); }
+  assert.deepEqual(await px(), before, 'a refused change saves nothing');
+  assert.equal((await put([[1, '8640'], [2, '6912']])).status, 200, 'exactly 20% is allowed, up or down');
+  const flat = Array.from({ length: 8 }, (_, d) => [d, '100']); assert.equal((await put(flat)).status, 200, 'a whole row can move together');
+  const imp = await x.admin.post(`${x.A}/prices/import`, Buffer.from('Symbol,Day 3,Day 4\nBTCM,5790,7000\n')); assert.equal(imp.status, 400); assert.match(imp.data.error, /Row 2: BTCM day 4/);
+  await x.admin.post(`${x.A}/start`); assert.equal((await put([[4, '121']], 'Correction')).status, 400); assert.equal((await put([[4, '120']], 'Correction')).status, 200);
+});

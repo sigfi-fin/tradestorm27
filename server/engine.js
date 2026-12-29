@@ -2,7 +2,7 @@
 // Every state change runs in one database transaction holding the competition's row lock.
 import crypto from 'node:crypto';
 import { PHASES, PHASE_INDEX, DEFAULT_DURATIONS } from '../shared/phases.js';
-import { normaliseOrders, evaluateOrders, applyTrade, valuePortfolio, isBreached, squareOff, coverAllShorts, exposures, cloneAccount, SIDES } from '../shared/calc.js';
+import { normaliseOrders, evaluateOrders, applyTrade, valuePortfolio, isBreached, squareOff, coverAllShorts, priceLimitErrors, exposures, cloneAccount, SIDES } from '../shared/calc.js';
 
 export class HttpError extends Error {
   constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
@@ -137,6 +137,11 @@ export function createEngine(db, { now = Date.now } = {}) {
   }
 
   // ---------- readiness ----------
+  async function pricesOutsideLimit(c, assetId) {
+    const by = {};
+    for (const r of await db.all('SELECT a.id, a.symbol, p.day, p.price FROM prices p JOIN assets a ON a.id = p.asset_id WHERE a.comp_id = ? ORDER BY a.id, p.day', c.id)) if (!assetId || r.id === assetId) (by[r.id] ??= { symbol: r.symbol, prices: {} }).prices[r.day] = r.price;
+    return Object.values(by).flatMap((a) => priceLimitErrors(a.symbol, a.prices, c.config.days));
+  }
   async function preflight(c) {
     const issues = [], as = (await assets(c.id)).filter((a) => a.active), ts = (await teams(c.id)).filter((t) => t.active);
     if (!ts.length) issues.push('Add at least one team.');
@@ -147,6 +152,7 @@ export function createEngine(db, { now = Date.now } = {}) {
       for (let d = 0; d <= c.config.days; d++) if (!have.has(`${a.id}:${d}`)) miss.push(d);
       if (miss.length) issues.push(`${a.symbol} has no price for day ${miss.join(', ')}.`);
     }
+    issues.push(...await pricesOutsideLimit(c));
     for (let d = 1; d <= c.config.days; d++) {
       const n = (await newsPool(c.id, d)).length;
       if (n < c.config.newsPerTeam) issues.push(`Day ${d} has ${n} news cards; each team needs ${c.config.newsPerTeam}.`);
@@ -504,7 +510,7 @@ export function createEngine(db, { now = Date.now } = {}) {
   }
 
   return {
-    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, preflight, leaderboard, openStage,
+    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, preflight, pricesOutsideLimit, leaderboard, openStage,
     start, pause, resume, advance, settle, adjustTime, updateConfig, saveDraft, submit, adminTrade, adminCash, adminSquareOff,
     createCompetition, cloneCompetition, resetSandbox,
   };

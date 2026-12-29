@@ -250,6 +250,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     await unlocked(id); const a = await db.get('SELECT * FROM assets WHERE id = ? AND comp_id = ?', intId(req.params.aid), id); if (!a) throw new HttpError(404, 'Asset not found.');
     await db.run('DELETE FROM assets WHERE id = ?', a.id); await engine.audit(id, by, 'asset_deleted', { symbol: a.symbol });
   }));
+  const withinLimit = (errors) => { if (errors.length) throw new HttpError(400, errors[0], { errors }); };
   admin.put(`${C}/prices`, act(async (id, b, by) => {
     const c = await engine.comp(id), list = Array.isArray(b.prices) ? b.prices : [];
     if (c.status === 'setup') await unlocked(id);
@@ -263,6 +264,8 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
         await db.run('INSERT INTO prices VALUES(?,?,?) ON CONFLICT(asset_id, day) DO UPDATE SET price = excluded.price', p.assetId, p.day, value);
         if (old !== value) await engine.audit(id, by, c.status === 'setup' ? 'price_set' : 'intervention_price', { symbol: a.symbol, day: p.day, from: old ?? null, to: value, reason });
       }
+      // Checked once every cell is in place, so a whole row can be changed together.
+      for (const assetId of new Set(list.map((p) => Number(p.assetId)))) withinLimit(await engine.pricesOutsideLimit(c, assetId));
     });
   }));
   admin.post(`${C}/prices/lock`, act(async (id, b, by) => { await setupOnly(id, 'The price lock'); await db.run('UPDATE competitions SET prices_locked = ? WHERE id = ?', b.locked ? 1 : 0, id); await engine.audit(id, by, b.locked ? 'prices_locked' : 'prices_unlocked'); }));
@@ -283,6 +286,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
           if (a) { updated++; await db.run('UPDATE assets SET name=?, class_id=?, descr=? WHERE id=?', text(r.name || a.name, 80, 'Name'), classId, text('description' in r ? r.description : a.descr, 300, 'Description', { optional: true }), a.id); }
           else { created++; a = { id: (await db.insert('INSERT INTO assets(comp_id,class_id,name,symbol,descr) VALUES(?,?,?,?,?)', id, classId, text(r.name || s, 80, 'Name'), s, text(r.description, 300, 'Description', { optional: true }))) }; }
           for (let d = 0; d <= c.config.days; d++) if (r[`day ${d}`]) await db.run('INSERT INTO prices VALUES(?,?,?) ON CONFLICT(asset_id, day) DO UPDATE SET price = excluded.price', a.id, d, paise(r[`day ${d}`], `Day ${d}`));
+          withinLimit(await engine.pricesOutsideLimit(c, a.id));
         } catch (e) { throw e.message.startsWith('Row ') ? e : at(e.message); }
       }
       await engine.audit(id, by, 'prices_imported', { created, updated });

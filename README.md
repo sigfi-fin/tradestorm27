@@ -40,6 +40,7 @@ Money is stored as whole paise. The server decides every order window from store
 The brief left these open; the first three can be changed under Settings.
 
 - A team that does not confirm its final orders makes no trades that day. Its existing holdings carry forward unchanged.
+- A closing price can be at most 20% above or below the previous day's, for every asset. The site refuses anything further away, whether typed or imported.
 - Every open short is covered automatically at the day's closing price. Shorts never carry to the next day; long holdings do. Short collateral is checked when orders are submitted and again when they execute.
 - A team in margin breach at the close is squared off automatically: largest short first, only as many units as needed, then longs if cash is still negative.
 - In automatic mode the default timings add up to 16.5 minutes a day, 115 minutes for seven days.
