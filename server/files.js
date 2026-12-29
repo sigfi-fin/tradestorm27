@@ -1,6 +1,6 @@
 // CSV / Excel reading, and every export dataset.
 import ExcelJS from 'exceljs';
-import { SIDES } from '../shared/calc.js';
+import { SIDES, TRAIL_STATUS, intentTrail } from '../shared/calc.js';
 
 export function parseCsv(text) {
   const rows = []; let row = [], cell = '', q = false;
@@ -80,6 +80,8 @@ export async function buildExports(db, engine, views, id) {
     }
   }
   sheets['Order changes'] = diff;
+  sheets['Intended vs executed'] = [['Day', 'Team', 'Asset', 'Side', 'Initial quantity', 'Minimum allowed', 'Maximum allowed', 'Confirmed quantity', 'Executed quantity', 'Executed against initial %', 'Result'],
+    ...intentTrail(act.orders, act.trades, A, c.config).map((x) => [x.day, T[x.teamId], A[x.assetId]?.symbol ?? '', x.side ?? '', x.initial ?? '', x.min ?? '', x.max ?? '', x.final ?? '', x.executed ?? '', x.deviation == null ? '' : p2(x.deviation), TRAIL_STATUS[x.status]])];
   sheets['Executed trades'] = [['Trade ID', 'Day', 'Team', 'Asset', 'Side', 'Quantity', 'Price', 'Value', 'Realised P&L', 'Cash after', 'Source', 'Reason', 'By', 'Time (UTC)'],
     ...act.trades.map((t) => [t.id, t.day, T[t.teamId], A[t.assetId]?.symbol, t.side, t.qty, r(t.price), r(t.value), r(t.realised), r(t.cashAfter), t.source, t.reason ?? '', t.actor, iso(t.at)])];
   const hold = [['Day', 'Team', 'Asset', 'Asset Class', 'Long qty', 'Short qty', 'Price', 'Long value', 'Short value', 'Average cost', 'Average short price', 'Unrealised P&L', 'Gross % of portfolio', 'Net % of portfolio']];

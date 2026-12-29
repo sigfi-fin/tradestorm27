@@ -57,11 +57,13 @@ table { border-collapse: collapse; width: 100%; } th, td { padding: 6px 10px; te
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; align-items: start; width: 100%; }
 .login { min-height: 100vh; display: grid; place-content: center; gap: 28px; padding: 20px; } .login .form { width: min(360px, 88vw); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 22px; } .login .form > .primary { justify-self: stretch; padding: 10px; }
 dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; width: min(560px, 94vw); padding: 0 18px 18px; max-height: 90vh; } dialog.wide { width: min(1000px, 94vw); } dialog::backdrop { background: #02060dcc; } dialog > header { display: flex; justify-content: space-between; align-items: center; padding: 14px 0 10px; position: sticky; top: 0; background: var(--panel); z-index: 1; } dialog > * + * { margin-top: 12px; } code { font: 600 14px ui-monospace, Consolas, monospace; }
+.stack { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); } .orders .lim { display: block; margin-top: 3px; font-size: 10.5px; line-height: 1.2; white-space: nowrap; }
 @media (max-width: 1150px) { .terminal { grid-template-columns: minmax(0, 1fr); } .terminal aside { position: static; } .top { flex-wrap: wrap; gap: 10px 20px; } .rail li span { display: none; } .rail .at span { display: inline; } }
 @media (max-width: 640px) {
   .top { padding: 8px 12px; gap: 6px 12px; } .top .org { display: none; } .top .mark { font-size: 14px; } .who { margin-left: auto; } .now { order: 3; width: 100%; margin: 0; gap: 10px; } .now > :first-child { flex: 1; min-width: 0; } .phase { font-size: 15px; white-space: normal; } .phase small { display: none; } .count { font-size: 30px; min-width: 88px; } .now .pill { font-size: 11px; padding: 2px 8px; }
   .page { padding: 12px 10px 40px; gap: 12px; } .tabs { padding: 0 4px; flex-wrap: nowrap; overflow-x: auto; } .tabs button { padding: 11px 10px; }
   .orders tr:not(.group):not(.rowerr) > :first-child { position: sticky; left: 0; z-index: 1; background: var(--panel); } .orders .touched > :first-child { background: #0f1e38 !important; } .orders th, .orders td { padding: 4px 3px; } .orders th small { max-width: 84px; } .orders .q { padding: 3px 1px; } .orders .q input { width: 50px; padding: 5px 3px; }
   .orders.daily tr > :nth-child(4), .orders.daily tr > :nth-child(5), .orders.daily tr > :nth-child(n + 9) { display: none; }
+  .limits th, .limits td { padding: 6px 4px; font-size: 12px; } .limits .tag { font-size: 11px; padding: 0 4px; margin: 0; }
   input, select, textarea { font-size: 16px; }
 }

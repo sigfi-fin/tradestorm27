@@ -2,7 +2,7 @@
 // Every state change runs in one database transaction holding the competition's row lock.
 import crypto from 'node:crypto';
 import { PHASES, PHASE_INDEX, DEFAULT_DURATIONS } from '../shared/phases.js';
-import { normaliseOrders, evaluateOrders, applyTrade, valuePortfolio, isBreached, squareOff, coverAllShorts, priceLimitErrors, exposures, cloneAccount, SIDES } from '../shared/calc.js';
+import { normaliseOrders, evaluateOrders, applyTrade, valuePortfolio, isBreached, squareOff, coverAllShorts, priceLimitErrors, compareOrders, exposures, cloneAccount, SIDES } from '../shared/calc.js';
 
 export class HttpError extends Error {
   constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
@@ -13,8 +13,9 @@ const conflict = (m) => { throw new HttpError(409, m); };
 export const DEFAULT_CONFIG = {
   days: 7, initialCapital: 100_000_000, plannedTeams: 15, plannedAssets: 12, newsPerDay: 10, newsPerTeam: 4,
   collateralPct: 120, allowShort: true, closeShortsDaily: true, maxAssetPct: 0, maxOrderQty: 0,
+  deviationPct: 50, allowNewOrders: false, allowCancel: false, allowReversal: false, // final orders against the frozen initial ones
   marginPolicy: 'auto',            // auto | manual
-  unconfirmedPolicy: 'none',       // none | intent : what executes if a team never confirms final orders
+  unconfirmedPolicy: 'intent',     // none | intent : what executes if a team never confirms final orders
   autoAdvance: true, durations: DEFAULT_DURATIONS,
   leaderboard: 'hidden',           // hidden | ranks | full
   winner: 'portfolio_value',       // portfolio_value | realised_pnl | risk_adjusted
@@ -22,12 +23,13 @@ export const DEFAULT_CONFIG = {
 export const DEFAULT_CLASSES = [
   ['Indian equities', 0], ['Sovereign debt', 0], ['Investment-grade debt', 0], ['High-yield debt', 0], ['Gold', 1], ['Crude oil', 1], ['Cryptocurrency', 0],
 ];
-const LOCKED_AFTER_START = ['days', 'initialCapital', 'plannedTeams', 'plannedAssets', 'newsPerDay', 'newsPerTeam', 'collateralPct', 'allowShort', 'closeShortsDaily', 'maxAssetPct', 'maxOrderQty'];
+const LOCKED_AFTER_START = ['days', 'initialCapital', 'plannedTeams', 'plannedAssets', 'newsPerDay', 'newsPerTeam', 'collateralPct', 'allowShort', 'closeShortsDaily', 'maxAssetPct', 'maxOrderQty', 'deviationPct', 'allowNewOrders', 'allowCancel', 'allowReversal'];
 const num = (lo, hi, int = true) => (v) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi && (!int || Number.isInteger(v));
 const oneOf = (...xs) => (v) => xs.includes(v);
 const CONFIG_RULES = {
   days: num(1, 30), initialCapital: num(100, 1e12), plannedTeams: num(1, 100), plannedAssets: num(1, 200), newsPerDay: num(1, 100), newsPerTeam: num(0, 100),
   collateralPct: num(100, 1000, false), allowShort: oneOf(true, false), closeShortsDaily: oneOf(true, false), maxAssetPct: num(0, 1000, false), maxOrderQty: num(0, 1e8),
+  deviationPct: num(0, 100, false), allowNewOrders: oneOf(true, false), allowCancel: oneOf(true, false), allowReversal: oneOf(true, false),
   marginPolicy: oneOf('auto', 'manual'), unconfirmedPolicy: oneOf('intent', 'none'), autoAdvance: oneOf(true, false),
   leaderboard: oneOf('hidden', 'ranks', 'full'), winner: oneOf('portfolio_value', 'realised_pnl', 'risk_adjusted'),
   durations: (d) => d && typeof d === 'object' && PHASES.every((p) => num(0, 86400)(d[p.key])) && Object.keys(d).length === PHASES.length,
@@ -180,6 +182,11 @@ export function createEngine(db, { now = Date.now } = {}) {
       await db.run('INSERT INTO order_snapshots VALUES(?,?,?,?,?,?,?)', c.id, t.id, c.day, stage, orders, source, now());
     }
   }
+  /** The team's intentions exactly as frozen when the initial window closed. */
+  async function frozenIntent(teamId, day) {
+    const i = await db.get(`SELECT orders FROM order_snapshots WHERE team_id = ? AND day = ? AND stage = 'initial'`, teamId, day);
+    return i ? JSON.parse(i.orders) : {};
+  }
   async function executeDay(c) {
     // Primary key on (competition, day) makes a second execution impossible.
     await db.run('INSERT INTO executions VALUES(?,?,?)', c.id, c.day, now());
@@ -189,9 +196,10 @@ export function createEngine(db, { now = Date.now } = {}) {
       const orders = snap ? JSON.parse(snap.orders) : {};
       if (!Object.keys(orders).length) continue;
       const acct = await account(t.id), ev = evaluateOrders(acct, orders, prices, am, c.config);
-      if (!ev.ok) {
-        await marginEvent(c, t.id, 'orders_rejected', { errors: ev.errors, orders });
-        await audit(c.id, 'system', 'orders_rejected', { team: t.name, errors: ev.errors });
+      const errors = [...compareOrders(await frozenIntent(t.id, c.day), orders, am, c.config).errors, ...ev.errors];
+      if (errors.length) {
+        await marginEvent(c, t.id, 'orders_rejected', { errors, orders });
+        await audit(c.id, 'system', 'orders_rejected', { team: t.name, errors });
         continue;
       }
       await book(c, t.id, acct, ev.trades, 'order', null, t.username);
@@ -415,7 +423,12 @@ export function createEngine(db, { now = Date.now } = {}) {
     return db.tx(async () => {
       const t = await db.get('SELECT * FROM teams WHERE id = ?', teamId), c = await comp(t.comp_id);
       if (openStage(c) !== stage || c.day !== day) conflict('The order window is closed. Your orders were not changed.');
-      const ev = evaluateOrders(await account(teamId), clean, await currentPrices(c), await assetMap(c.id), c.config);
+      const am = await assetMap(c.id);
+      if (stage === 'final') {
+        const dev = compareOrders(await frozenIntent(teamId, day), clean, am, c.config);
+        if (!dev.ok) throw new HttpError(422, dev.errors[0], { errors: dev.errors, assetErrors: dev.assetErrors });
+      }
+      const ev = evaluateOrders(await account(teamId), clean, await currentPrices(c), am, c.config);
       if (!ev.ok) throw new HttpError(422, ev.errors[0], { errors: ev.errors, assetErrors: ev.assetErrors, shortfall: ev.shortfall });
       await saveDraft(teamId, { day, stage, orders: clean, client });
       const text = JSON.stringify(clean);

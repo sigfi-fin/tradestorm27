@@ -2,18 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { arena } from './helpers.js';
 import { readTable } from '../server/files.js';
+import { quantityLimits } from '../shared/calc.js';
 
 const run = (name, n, config, fn) => test(name, async () => { const x = await arena(n, config); try { await fn(x); } finally { await x.stop(); } });
 
 run('complete seven-day competition with 15 teams reconciles to the paisa', 15, {}, async (x) => {
-  let s = 11; const rnd = (n) => (s = (s * 48271) % 2147483647) % n; const syms = Object.keys(x.sym); let accepted = 0;
+  let s = 11; const rnd = (n) => (s = (s * 48271) % 2147483647) % n; const syms = Object.keys(x.sym); let accepted = 0, finals = 0;
   await x.admin.post(`${x.A}/start`);
   for (let day = 1; day <= 7; day++) {
     for (const [phase, stage] of [['INITIAL_ORDERS', 'initial'], ['FINAL_EDIT', 'final']]) {
       await x.to(phase, day);
       await Promise.all(x.teams.map(async (t, i) => {
         if (stage === 'final' && i % 5 === 0) return; // some teams never confirm
-        const pos = (await x.view(t)).account.positions, o = {};
+        const view = await x.view(t), pos = view.account.positions, o = {};
+        if (stage === 'final') { // stay inside the 50% limit
+          for (const [a, q] of Object.entries(view.orders.initial.locked.orders)) o[a] = Object.fromEntries(Object.entries(q).map(([sd, n]) => { const l = quantityLimits(n, 50); return [sd, l.min + rnd(l.max - l.min + 1)]; }));
+          const r = await t.post('/api/team/submit', { day, stage, orders: o }); assert.ok(r.status === 200 || /Insufficient|cannot sell/.test(r.data.error), r.text); finals += r.status === 200; return;
+        }
         for (let k = 0; k < 3; k++) {
           const y = syms[rnd(12)], p = pos[x.sym[y].id], q = 1 + rnd(Math.ceil(25_000_000 / x.sym[y].prices[day - 1]));
           o[y] = p?.long ? (rnd(2) ? { sell: 1 + rnd(p.long) } : { buy: q }) : p?.short ? (rnd(2) ? { cover: 1 + rnd(p.short) } : { short: q }) : rnd(3) ? { buy: q } : { short: q };
@@ -23,7 +28,7 @@ run('complete seven-day competition with 15 teams reconciles to the paisa', 15, 
     }
     await x.to('MARKET_CLOSE', day);
   }
-  await x.next(); const f = await x.state(); assert.equal(f.competition.status, 'finished'); assert.ok(accepted > 60);
+  await x.next(); const f = await x.state(); assert.equal(f.competition.status, 'finished'); assert.ok(accepted > 60); assert.ok(finals > 60);
   assert.equal((await x.next()).status, 409);
   // Rebuild every portfolio independently from the trade ledger.
   const act = (await x.admin.get(`${x.A}/activity`)).data, close = Object.fromEntries(f.assets.map((a) => [a.id, a.prices[7]]));
@@ -38,5 +43,5 @@ run('complete seven-day competition with 15 teams reconciles to the paisa', 15, 
   assert.equal((await x.admin.get(`${x.A}/snapshots`)).data.length, 15 * 8);
   assert.deepEqual(f.leaderboard.map((r) => r.equity), f.leaderboard.map((r) => r.equity).sort((a, b) => b - a));
   const ex = await fetch(`${x.base}${x.A}/export`, { headers: { cookie: x.admin.cookie() } }); assert.equal(ex.status, 200); const buf = Buffer.from(await ex.arrayBuffer()); assert.equal((await readTable(buf)).length, 15);
-  for (const n of ['Teams', 'Assets', 'Price matrix', 'News', 'News allocations', 'Initial intentions', 'Final orders', 'Order changes', 'Executed trades', 'Daily holdings', 'Class allocations', 'Daily portfolios', 'Rankings', 'Margin events', 'Admin log']) assert.ok((await x.admin.get(`${x.A}/export?sheet=${encodeURIComponent(n)}`)).text.split('\n').length > 1, n);
+  for (const n of ['Teams', 'Assets', 'Price matrix', 'News', 'News allocations', 'Initial intentions', 'Final orders', 'Order changes', 'Intended vs executed', 'Executed trades', 'Daily holdings', 'Class allocations', 'Daily portfolios', 'Rankings', 'Margin events', 'Admin log']) assert.ok((await x.admin.get(`${x.A}/export?sheet=${encodeURIComponent(n)}`)).text.split('\n').length > 1, n);
 });

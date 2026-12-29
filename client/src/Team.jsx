@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SIDES, evaluateOrders, exposures, normaliseOrders, valuePortfolio } from '../../shared/calc.js';
+import { SIDES, compareOrders, evaluateOrders, quantityLimits, sideRule, exposures, normaliseOrders, valuePortfolio } from '../../shared/calc.js';
 import { phaseInfo } from '../../shared/phases.js';
 import { api, useLive } from './api.js';
 import { AllocationBars, DayLine, Empty, Panel, PhaseRail, Stat, Tabs, Tag, TopBar, classColor } from './ui.jsx';
@@ -65,6 +65,10 @@ function Trade({ s, live, news, onNews }) {
   const done = c.closedDay === c.day || c.phase === 'MARKET_OPEN' || c.status === 'finished';
   const active = done ? {} : orders;
   const ev = useMemo(() => evaluateOrders(s.account, active, prices, assets, c.rules), [s.account, active, prices, assets, c.rules]);
+  // Final editing is judged against the frozen initial orders, never against later edits.
+  const first = stage === 'final' ? s.orders.initial.locked?.orders ?? {} : null;
+  const dev = useMemo(() => (first ? compareOrders(first, active, assets, c.rules) : { ok: true, errors: [], assetErrors: {}, rows: [] }), [first, active, assets, c.rules]);
+  const ok = ev.ok && dev.ok, problems = [...new Set([...dev.errors, ...ev.errors])];
   const [msg, setMsg] = useState(null), [busy, setBusy] = useState(false);
   const submitted = stage && s.orders[stage].submitted, upToDate = submitted && same(submitted.orders, orders);
   const send = async () => {
@@ -73,26 +77,32 @@ function Trade({ s, live, news, onNews }) {
     setBusy(false);
   };
   const x = exposures(ev.after, assets, s.classes), v = ev.after, b = ev.before, count = Object.keys(orders).length;
-  const input = (a, side, off) => <td className="q"><input inputMode="numeric" aria-label={`${SIDE[side]} ${a.symbol}`} className={side} disabled={!stage || off} value={active[a.id]?.[side] ?? ''} placeholder={off || !stage ? '' : '0'}
-    onChange={(e) => { const t = e.target.value.replace(/\D/g, '').slice(0, 9); O.set(a.id, side, Number(t)); }} /></td>;
+  const range = (a, side) => { const q = first?.[a.id]?.[side]; if (!q) return null; const l = quantityLimits(q, c.rules.deviationPct); return <small className="lim">{l.min === l.max ? qty(l.min) : `${qty(l.min)}–${qty(l.max)}`}</small>; };
+  // A barred box stays usable while it holds a number, so the number can be removed.
+  const barred = (a, side) => first && !active[a.id]?.[side] && ['new', 'reversal'].includes(sideRule(first[a.id], side, c.rules));
+  const input = (a, side, off) => <td className="q"><input inputMode="numeric" aria-label={`${SIDE[side]} ${a.symbol}`} className={side} disabled={!stage || off || barred(a, side)} value={active[a.id]?.[side] ?? ''} placeholder={off || !stage || barred(a, side) ? '' : '0'}
+    onChange={(e) => { const t = e.target.value.replace(/\D/g, '').slice(0, 9); O.set(a.id, side, Number(t)); }} />{range(a, side)}</td>;
   return (
     <>
       <div className={`banner ${stage ? 'go' : ''}`}><strong>{c.status === 'finished' ? 'The competition has finished.' : c.status === 'paused' ? 'The competition is paused.' : phaseInfo(c.phase).label}</strong><span>{c.status === 'running' ? phaseInfo(c.phase).hint : c.status === 'paused' ? 'The clock is frozen for everyone. Your draft is safe.' : 'Final portfolios are shown below.'}</span></div>
       {news.length > 0 && !done && <div className="ticker">{news.map((n) => <button type="button" key={n.id} onClick={onNews} title={n.content}><small>{n.asset ?? n.assetClass ?? 'Market'}</small>{n.headline}</button>)}</div>}
       <div className="terminal">
+        <div className="stack">
         <Panel title={stage === 'final' ? 'Final orders' : 'Order entry'} flush actions={<span className="muted">{stage ? O.saving : 'Order entry is closed'}</span>}>
           <table className={`orders ${daily ? 'daily' : ''}`}><thead><tr><th>Asset</th><th>Price</th><th>Long</th><th>Short</th><th>Value</th><th>Buy</th><th>Sell</th><th>Short</th>{!daily && <th>Cover</th>}<th>Order value</th><th>New qty</th><th>New value</th><th>Share</th></tr></thead>
             <tbody>{s.classes.filter((k) => s.assets.some((a) => a.classId === k.id)).map((k) => <Fragment key={k.id}>
               <tr className="group"><th colSpan={daily ? 12 : 13}><i style={{ background: classColor(s.classes, k.id) }} />{k.name}</th></tr>
               {s.assets.filter((a) => a.classId === k.id).map((a) => {
-                const p = b.rows[a.id], n = v.rows[a.id], o = active[a.id] ?? {}, amount = SIDES.reduce((q, sd) => q + (o[sd] ?? 0) * a.price, 0), errs = ev.assetErrors[a.id];
+                const p = b.rows[a.id], n = v.rows[a.id], o = active[a.id] ?? {}, amount = SIDES.reduce((q, sd) => q + (o[sd] ?? 0) * a.price, 0), errs = [...new Set([...(dev.assetErrors[a.id] ?? []), ...(ev.assetErrors[a.id] ?? [])])];
                 return <Fragment key={a.id}><tr className={amount ? 'touched' : ''}>
                   <th title={a.descr}><b>{a.symbol}</b><small>{a.name}{!a.active && ' (inactive)'}</small></th><td>{price(a.price)}</td><td>{qty(p?.long)}</td><td className={p?.short ? 'down' : ''}>{qty(p?.short)}</td><td>{p ? inr(p.longValue - p.shortValue) : '–'}</td>
                   {input(a, 'buy', !a.active)}{input(a, 'sell', !p?.long)}{input(a, 'short', !a.active || !a.shortable || !c.rules.allowShort)}{!daily && input(a, 'cover', !p?.short)}
                   <td>{amount ? inr(amount) : '–'}</td><td className={n?.short ? 'down' : ''}>{n ? (n.short ? `−${qty(n.short)}` : qty(n.long)) : '–'}</td><td>{n ? inr(n.longValue - n.shortValue) : '–'}</td><td>{n ? pct(n.netPct) : '–'}</td>
-                </tr>{errs && <tr className="rowerr"><td colSpan={daily ? 12 : 13}>{errs.join(' ')}</td></tr>}</Fragment>;
+                </tr>{errs.length > 0 && <tr className="rowerr"><td colSpan={daily ? 12 : 13}>{errs.join(' ')}</td></tr>}</Fragment>;
               })}</Fragment>)}</tbody></table>
         </Panel>
+        {first && <Limits s={s} dev={dev} />}
+        </div>
         <aside>
           <Panel title="Order summary">
             <dl className="sum">
@@ -107,15 +117,15 @@ function Trade({ s, live, news, onNews }) {
               <dt>Cash left to use</dt><dd className={`strong ${v.available < 0 ? 'down' : ''}`}>{inr(v.available)}</dd>
               <dt>Portfolio value after</dt><dd className="strong">{inr(v.equity)}</dd>
             </dl>
-            {ev.errors.length > 0 && <ul className="msgs bad" role="alert">{ev.errors.slice(0, 4).map((e) => <li key={e}>{e}</li>)}</ul>}
+            {problems.length > 0 && <ul className="msgs bad" role="alert">{problems.slice(0, 4).map((e) => <li key={e}>{e}</li>)}</ul>}
             {daily && ev.totals.short > 0 && <p className="muted small">Shorts are closed automatically at today’s closing price.</p>}
             {ev.warnings.map((w) => <p key={w} className="msgs warn">{w}</p>)}
             {stage && <>
-              <button type="button" className={`primary big ${upToDate ? 'ok' : ''}`} disabled={busy || !ev.ok || upToDate} onClick={send}>{busy ? 'Sending…' : upToDate ? (stage === 'initial' ? 'Intent submitted' : 'Final orders confirmed') : stage === 'initial' ? 'Submit Intent' : 'Confirm Final Orders'}</button>
+              <button type="button" className={`primary big ${upToDate ? 'ok' : ''}`} disabled={busy || !ok || upToDate} onClick={send}>{busy ? 'Sending…' : upToDate ? (stage === 'initial' ? 'Intent submitted' : 'Final orders confirmed') : stage === 'initial' ? 'Submit Intent' : 'Confirm Final Orders'}</button>
               {msg && <p className="err" role="alert">{msg}</p>}
               <p className="muted small">{upToDate ? `Received at ${time(submitted.at)}. You can still change it until the timer ends.` : submitted ? `You have changes that are not submitted. Your ${time(submitted.at)} version stands until you submit again.`
-                : stage === 'initial' ? 'Not submitted yet. Drafts are saved but do not count.' : c.unconfirmedPolicy === 'intent' ? 'Not confirmed yet. If you do not confirm, your initial intentions will execute.' : 'Not confirmed yet. If you do not confirm before the timer ends, you will make no trades today.'}</p>
-              {count > 0 && <button type="button" className="quiet" onClick={() => O.replace({})}>Clear all orders</button>}
+                : stage === 'initial' ? `Not submitted yet. Drafts are saved but do not count.${c.rules.allowNewOrders ? '' : ' Anything you leave out now cannot be traded later today.'}` : c.unconfirmedPolicy === 'intent' ? 'Not confirmed yet. If you do not confirm before the timer ends, your initial orders will go ahead unchanged.' : 'Not confirmed yet. If you do not confirm before the timer ends, you will make no trades today.'}</p>
+              {first ? !same(first, orders) && <button type="button" className="quiet" onClick={() => O.replace(first)}>Back to my initial orders</button> : count > 0 && <button type="button" className="quiet" onClick={() => O.replace({})}>Clear all orders</button>}
             </>}
             {!stage && !done && c.status === 'running' && <p className="muted small">{s.orders.final.locked ? (count ? `${count} asset${count > 1 ? 's' : ''} in your locked final orders.` : 'You have no final orders today.') : s.orders.initial.submitted ? 'Your initial intentions are recorded.' : 'You did not submit initial intentions.'}</p>}
           </Panel>
@@ -126,6 +136,20 @@ function Trade({ s, live, news, onNews }) {
       </div>
     </>
   );
+}
+
+function Limits({ s, dev }) {
+  const { deviationPct, allowNewOrders } = s.competition.rules, none = !Object.keys(s.orders.initial.locked?.orders ?? {}).length;
+  return <Panel flush title="How far you can change each order" actions={<span className="muted">Up to {deviationPct}% from your initial quantity</span>}>
+    {none && !allowNewOrders && <p className="msgs warn">You did not submit any initial orders, so you cannot trade today.</p>}
+    <table className="grid limits"><thead><tr><th>Asset</th><th>Initial</th><th>Min</th><th>Max</th><th>Now</th><th>Change</th><th>Room left</th></tr></thead>
+      <tbody>{s.assets.flatMap((a) => {
+        const rows = dev.rows.filter((r) => r.assetId === a.id);
+        if (!rows.length) return [<tr key={a.id} className="dim"><th>{a.symbol}</th><td>0</td><td colSpan={5}>{allowNewOrders ? 'No initial order. You can add one.' : 'No initial order, so no trade today'}</td></tr>];
+        return rows.map((r) => { const inside = r.min !== null && r.final >= r.min && r.final <= r.max; return <tr key={a.id + r.side}><th>{a.symbol} <Tag side={r.side}>{SIDE[r.side]}</Tag></th><td>{r.initial ? qty(r.initial) : '0'}</td><td>{r.min === null ? '–' : qty(r.min)}</td><td>{r.max === null ? '–' : qty(r.max)}</td><td className={r.status.endsWith('barred') || r.status === 'outside' ? 'down strong' : 'strong'}>{r.final ? qty(r.final) : '0'}</td>
+          <td>{r.deviation === null ? '–' : `${r.deviation > 0 ? '+' : r.deviation < 0 ? '−' : ''}${Math.abs(r.deviation).toFixed(1)}%`}</td><td>{r.min === null ? '–' : inside ? `−${r.final - r.min ? qty(r.final - r.min) : 0} / +${r.max - r.final ? qty(r.max - r.final) : 0}` : <span className="down">Outside</span>}</td></tr>; });
+      })}</tbody></table>
+  </Panel>;
 }
 
 function News({ s }) {

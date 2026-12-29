@@ -54,7 +54,9 @@ export async function arena(n = 3, config = {}, opts) {
   const sym = Object.fromEntries((await state()).assets.map((a) => [a.symbol, a]));
   const O = (o) => Object.fromEntries(Object.entries(o).map(([s, q]) => [sym[s].id, q]));
   const submit = (t, day, stage, o) => t.post('/api/team/submit', { day, stage, orders: O(o) });
+  /** Submits the same orders in both windows, as a team that changes nothing. */
+  const trade = async (t, day, o) => { await to('INITIAL_ORDERS', day); const r = await submit(t, day, 'initial', o); await to('FINAL_EDIT', day); return r.status === 200 ? submit(t, day, 'final', o) : r; };
   const view = async (t) => (await t.get('/api/team/state')).data;
   const tick = () => b.engine.settle(id);
-  return Object.assign(Object.create(b), { id, A, teams, state, next, to, sym, O, submit, view, tick });
+  return Object.assign(Object.create(b), { id, A, teams, state, next, to, sym, O, submit, trade, view, tick });
 }
