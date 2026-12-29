@@ -184,8 +184,35 @@ run('prices and news round-trip through Excel and CSV', 1, {}, async (x) => {
   const csv = 'Symbol,Name,Asset Class,Description,Day 0,Day 1\nRELI,"Reliance, Ltd",Indian equities,,"2,600.55",2700\nNEWA,New Asset,Alternatives,,10,11\n';
   assert.deepEqual((await x.admin.post(`${x.A}/prices/import`, Buffer.from(csv))).data, { created: 1, updated: 1 });
   const s = await x.state(); assert.equal(s.assets[0].prices[0], 260055); assert.equal(s.assets[0].name, 'Reliance, Ltd'); assert.ok(s.preflight.issues.some((i) => i.startsWith('NEWA')));
-  const broken = await x.admin.post(`${x.A}/prices/import`, Buffer.from('Symbol,Day 0\nRELI,1\nRELI,abc\n')); assert.equal(broken.status, 400); assert.match(broken.data.error, /Row 3/);
+  const broken = await x.admin.post(`${x.A}/prices/import`, Buffer.from('Symbol,Day 0\nRELI,2600\nRELI,abc\n')); assert.equal(broken.status, 400); assert.match(broken.data.error, /Row 3/);
   assert.equal((await x.state()).assets[0].prices[0], 260055, 'a failed import changes nothing');
   assert.equal((await x.admin.post(`${x.A}/news/import`, Buffer.from('Day,Headline,Content,Asset\n2,H,"C, with comma",RELI\n'))).data.created, 1);
 });
 
+
+run('organisers can choose team usernames and passwords, or leave them to the site', 1, {}, async (x) => {
+  const add = (teams) => x.admin.post(`${x.A}/teams`, { teams });
+  const r = await add([{ name: 'Alpha' }, { name: 'Beta', username: 'Alpha', password: 'beta-pass-1' }, { name: 'Gamma', username: 'gamma.g' }]);
+  assert.equal(r.status, 200, r.text); const [a, b, g] = r.data.credentials;
+  assert.deepEqual([b.username, b.password, g.username, a.username], ['alpha', 'beta-pass-1', 'gamma.g', 'alpha2']);
+  for (const c of [a, b, g]) assert.equal((await x.client().login(c.username, c.password)).status, 200);
+  assert.equal((await add([{ name: 'Delta', password: 'short' }])).status, 400);
+  assert.equal((await add([{ name: 'Delta' }, { name: 'Echo', username: 'gamma.g' }])).status, 409);
+  const { teams } = await x.state(); assert.equal(teams.length, 4, 'a refused list adds nobody'); const id = teams.find((t) => t.name === 'Gamma').id;
+  const s = x.client(); await s.login('gamma.g', g.password);
+  assert.equal((await x.admin.patch(`${x.A}/teams/${id}`, { name: 'Gamma', username: 'gamma.g', password: 'new-pass-22' })).status, 200);
+  assert.equal((await s.get('/api/team/state')).status, 401, 'the old session ends'); assert.equal((await x.client().login('gamma.g', g.password)).status, 401); assert.equal((await x.client().login('gamma.g', 'new-pass-22')).status, 200);
+  assert.ok(!(await x.admin.get(`${x.A}/activity`)).text.includes('pass-'), 'passwords never reach the audit log');
+});
+
+run('no price may move more than 20% in a day, typed or imported', 1, {}, async (x) => {
+  const G = x.sym.GOLD, put = (cells, reason) => x.admin.put(`${x.A}/prices`, { reason, prices: cells.map(([day, price]) => ({ assetId: G.id, day, price })) });
+  const px = async () => (await x.state()).assets.find((a) => a.id === G.id).prices;
+  const before = await px();
+  for (const cell of [[1, '8640.01'], [1, '5759.99'], [7, '20000']]) { const r = await put([cell]); assert.equal(r.status, 400); assert.match(r.data.error, /at most 20% a day/); }
+  assert.deepEqual(await px(), before, 'a refused change saves nothing');
+  assert.equal((await put([[1, '8640'], [2, '6912']])).status, 200, 'exactly 20% is allowed, up or down');
+  const flat = Array.from({ length: 8 }, (_, d) => [d, '100']); assert.equal((await put(flat)).status, 200, 'a whole row can move together');
+  const imp = await x.admin.post(`${x.A}/prices/import`, Buffer.from('Symbol,Day 3,Day 4\nBTCM,5790,7000\n')); assert.equal(imp.status, 400); assert.match(imp.data.error, /Row 2: BTCM day 4/);
+  await x.admin.post(`${x.A}/start`); assert.equal((await put([[4, '121']], 'Correction')).status, 400); assert.equal((await put([[4, '120']], 'Correction')).status, 200);
+});

@@ -164,6 +164,19 @@ export function evaluateOrders(account, orders, prices, assets, rules) {
   return { ok: errors.length === 0, errors, assetErrors, warnings, shortfall, totals, trades, before, after, next };
 }
 
+export const MAX_DAILY_MOVE_PCT = 20;
+/** One message for each closing price that is further than the limit from the previous day's. prices: { [day]: paise } */
+export function priceLimitErrors(symbol, prices, days) {
+  const out = [];
+  for (let d = 1; d <= days; d++) {
+    const from = prices[d - 1], to = prices[d];
+    if (!from || !to || Math.abs(to - from) * 100 <= from * MAX_DAILY_MOVE_PCT) continue;
+    const lo = Math.ceil(from * (100 - MAX_DAILY_MOVE_PCT) / 100), hi = Math.floor(from * (100 + MAX_DAILY_MOVE_PCT) / 100);
+    out.push(`${symbol} day ${d}: ${rupees(to)} is ${(Math.abs(to / from - 1) * 100).toFixed(1)}% ${to > from ? 'above' : 'below'} day ${d - 1}. Prices can move at most ${MAX_DAILY_MOVE_PCT}% a day, so enter ${rupees(lo)} to ${rupees(hi)}.`);
+  }
+  return out;
+}
+
 /** Covers every open short at the given prices, for the end of the trading day. */
 export function coverAllShorts(account, prices) {
   const next = cloneAccount(account);

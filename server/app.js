@@ -121,6 +121,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     await engine.audit(null, by, 'admin_password_changed');
   }));
   const userName = (v) => { const s = text(v, 40, 'Username').toLowerCase(); if (!/^[a-z0-9._-]{3,40}$/.test(s)) throw new HttpError(400, 'Usernames use 3 to 40 letters, digits, dots, dashes or underscores.'); return s; };
+  const chosenPassword = (v, team) => { const s = String(v).trim(); if (s.length < 8 || s.length > 200) throw new HttpError(400, `${team}: use a password of at least 8 characters.`); return s; };
   const taken = async (u) => await db.get('SELECT 1 FROM admins WHERE username = ? UNION SELECT 1 FROM teams WHERE username = ?', u, u);
   const unique = async (u) => { if (await taken(u)) throw new HttpError(409, `The username "${u}" is already in use.`); };
 
@@ -162,18 +163,21 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   // Teams
   admin.post(`${C}/teams`, act(async (id, b, by) => {
     await engine.comp(id);
-    const names = (Array.isArray(b.names) ? b.names : [b.name]).map((n) => text(n, 60, 'Team name'));
-    if (!names.length || names.length > 100) throw new HttpError(400, 'Add between 1 and 100 teams.');
+    // Each team may bring its own username and password; whatever is left out is generated.
+    const list = (Array.isArray(b.teams) ? b.teams : (Array.isArray(b.names) ? b.names : [b.name]).map((name) => ({ name })))
+      .map((t) => { const name = text(t?.name, 60, 'Team name'); return { name, username: t.username ? userName(t.username) : null, password: t.password ? chosenPassword(t.password, name) : null }; });
+    if (!list.length || list.length > 100) throw new HttpError(400, 'Add between 1 and 100 teams.');
     const made = [];
-    for (const name of names) {
+    for (const { name, username, password: own } of list) {
       const base = (name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20) || 'team').padEnd(3, '0');
-      const password = generatePassword(); made.push({ name, base, password, pw: await hashPassword(password) });
+      const password = own ?? generatePassword(); made.push({ name, base, chosen: username, password, pw: await hashPassword(password) });
     }
     await db.tx(async () => {
       const c = await engine.comp(id);
-      for (const m of made) {
+      // Chosen usernames are placed first, so a generated one can never take them.
+      for (const m of [...made].sort((p, q) => !!q.chosen - !!p.chosen)) {
         if (await db.get('SELECT 1 FROM teams WHERE comp_id = ? AND name = ?', id, m.name)) throw new HttpError(409, `A team called "${m.name}" already exists.`);
-        m.username = m.base; for (let i = 2; await taken(m.username); i++) m.username = `${m.base}${i}`;
+        if (m.chosen) { await unique(m.chosen); m.username = m.chosen; } else { m.username = m.base; for (let i = 2; await taken(m.username); i++) m.username = `${m.base}${i}`; }
         const tid = await db.insert('INSERT INTO teams(comp_id,name,username,pw,cash,created_at) VALUES(?,?,?,?,?,?)', id, m.name, m.username, m.pw, c.status === 'setup' ? 0 : c.config.initialCapital, Date.now());
         await engine.audit(id, by, 'team_created', { team: m.name, username: m.username, teamId: tid });
       }
@@ -186,7 +190,9 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   const teamOf = async (id, tid) => { const t = await db.get('SELECT * FROM teams WHERE id = ? AND comp_id = ?', intId(tid), id); if (!t) throw new HttpError(404, 'Team not found.'); return t; };
   admin.patch(`${C}/teams/:tid`, act(async (id, b, by, req) => {
     const t = await teamOf(id, req.params.tid);
+    const pw = b.password ? await hashPassword(chosenPassword(b.password, t.name)) : null;
     await db.tx(async () => {
+      if (pw) { await db.run('UPDATE teams SET pw = ? WHERE id = ?', pw, t.id); await auth.revoke('team', t.id); await engine.audit(id, by, 'team_password_set', { team: t.name }); }
       if (b.name !== undefined) {
         const name = text(b.name, 60, 'Team name');
         if (await db.get('SELECT 1 FROM teams WHERE comp_id = ? AND name = ? AND id <> ?', id, name, t.id)) throw new HttpError(409, 'That team name is taken.');
@@ -250,6 +256,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     await unlocked(id); const a = await db.get('SELECT * FROM assets WHERE id = ? AND comp_id = ?', intId(req.params.aid), id); if (!a) throw new HttpError(404, 'Asset not found.');
     await db.run('DELETE FROM assets WHERE id = ?', a.id); await engine.audit(id, by, 'asset_deleted', { symbol: a.symbol });
   }));
+  const withinLimit = (errors) => { if (errors.length) throw new HttpError(400, errors[0], { errors }); };
   admin.put(`${C}/prices`, act(async (id, b, by) => {
     const c = await engine.comp(id), list = Array.isArray(b.prices) ? b.prices : [];
     if (c.status === 'setup') await unlocked(id);
@@ -263,6 +270,8 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
         await db.run('INSERT INTO prices VALUES(?,?,?) ON CONFLICT(asset_id, day) DO UPDATE SET price = excluded.price', p.assetId, p.day, value);
         if (old !== value) await engine.audit(id, by, c.status === 'setup' ? 'price_set' : 'intervention_price', { symbol: a.symbol, day: p.day, from: old ?? null, to: value, reason });
       }
+      // Checked once every cell is in place, so a whole row can be changed together.
+      for (const assetId of new Set(list.map((p) => Number(p.assetId)))) withinLimit(await engine.pricesOutsideLimit(c, assetId));
     });
   }));
   admin.post(`${C}/prices/lock`, act(async (id, b, by) => { await setupOnly(id, 'The price lock'); await db.run('UPDATE competitions SET prices_locked = ? WHERE id = ?', b.locked ? 1 : 0, id); await engine.audit(id, by, b.locked ? 'prices_locked' : 'prices_unlocked'); }));
@@ -283,6 +292,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
           if (a) { updated++; await db.run('UPDATE assets SET name=?, class_id=?, descr=? WHERE id=?', text(r.name || a.name, 80, 'Name'), classId, text('description' in r ? r.description : a.descr, 300, 'Description', { optional: true }), a.id); }
           else { created++; a = { id: (await db.insert('INSERT INTO assets(comp_id,class_id,name,symbol,descr) VALUES(?,?,?,?,?)', id, classId, text(r.name || s, 80, 'Name'), s, text(r.description, 300, 'Description', { optional: true }))) }; }
           for (let d = 0; d <= c.config.days; d++) if (r[`day ${d}`]) await db.run('INSERT INTO prices VALUES(?,?,?) ON CONFLICT(asset_id, day) DO UPDATE SET price = excluded.price', a.id, d, paise(r[`day ${d}`], `Day ${d}`));
+          withinLimit(await engine.pricesOutsideLimit(c, a.id));
         } catch (e) { throw e.message.startsWith('Row ') ? e : at(e.message); }
       }
       await engine.audit(id, by, 'prices_imported', { created, updated });
