@@ -22,7 +22,7 @@ The large blue button always performs the next step. In automatic mode the steps
 | Open initial orders | Teams enter and submit intentions |
 | Close initial orders | Intentions are frozen permanently |
 | Reveal intentions | Every team sees every team's intentions |
-| Open final editing | Teams revise privately and confirm |
+| Open final editing | Teams revise privately, within the limits below, and confirm |
 | Lock orders | No more changes |
 | Execute orders | All valid orders trade at the previous close |
 | Close market | New prices, valuations, margin checks and the day's snapshot |
@@ -30,6 +30,18 @@ The large blue button always performs the next step. In automatic mode the steps
 - **Pause** freezes the clock for everyone. **Resume** continues from the same second.
 - **+1 min** and its neighbours change the current phase only. In manual mode an order window still shuts at zero; add time to reopen it.
 - A step set to 0 seconds passes straight through in automatic mode.
+
+## Limits on changing orders
+
+Set these under Settings before the start. They cannot change afterwards.
+
+- Each final order must stay within 50% of the quantity frozen when the initial window closed, so 1,000 can become 500 to 1,500. Buy, sell, short and cover are judged separately for each asset. Ranges are whole units, rounded inwards: 5 can become 3 to 7, and 1 stays 1.
+- Cancelling an order, reversing its direction and adding an asset or order type that was not in the initial orders are not allowed unless you switch them on.
+- A team that submits no initial orders cannot trade that day.
+- If a team does not confirm final orders, its initial orders execute. Settings can change this to no trades.
+- Final orders must also pass the cash, holdings and collateral checks.
+
+**Orders and ledger**, then **Intended vs executed**, compares both for every team and day. The same table is under Exports. Teams cannot see it. A correcting trade booked by an organiser is not bound by these limits.
 
 ## Watch
 

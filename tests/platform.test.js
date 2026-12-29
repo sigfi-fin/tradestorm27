@@ -62,15 +62,15 @@ run('order windows, private revisions, lock and simultaneous execution', 3, {}, 
   assert.equal((await x.submit(a, 1, 'initial', { RELI: { buy: 1 } })).status, 409, 'before the window');
   await x.to('INITIAL_ORDERS');
   assert.equal((await x.submit(a, 1, 'final', { RELI: { buy: 1 } })).status, 409, 'wrong stage');
-  await x.submit(a, 1, 'initial', { RELI: { buy: 10 } }); await x.submit(a, 1, 'initial', { RELI: { buy: 100 } });
+  await x.submit(a, 1, 'initial', { RELI: { buy: 10 } }); await x.submit(a, 1, 'initial', { RELI: { buy: 100 }, GOLD: { short: 25 } });
   await x.submit(b, 1, 'initial', { RELI: { buy: 200 } });
   await c.put('/api/team/draft', { day: 1, stage: 'initial', orders: x.O({ RELI: { buy: 5 } }) });
   await x.to('OBSERVATION');
   assert.equal((await x.submit(a, 1, 'initial', {})).status, 409);
   await x.to('FINAL_EDIT');
-  await x.submit(a, 1, 'final', { RELI: { buy: 50 }, GOLD: { short: 20 } });
+  assert.equal((await x.submit(a, 1, 'final', { RELI: { buy: 50 }, GOLD: { short: 20 } })).status, 200);
   const seen = (await x.view(b)).disclosures.find((d) => d.team === 'Team 1');
-  assert.deepEqual(seen.orders, x.O({ RELI: { buy: 100 } }), 'competitors still see the original');
+  assert.deepEqual(seen.orders, x.O({ RELI: { buy: 100 }, GOLD: { short: 25 } }), 'competitors still see the original');
   assert.ok(!JSON.stringify(await x.view(b)).includes('"short":20'));
   await x.to('ORDER_LOCK');
   assert.equal((await x.submit(a, 1, 'final', {})).status, 409);
@@ -80,9 +80,9 @@ run('order windows, private revisions, lock and simultaneous execution', 3, {}, 
   assert.deepEqual(both.map((r) => r.status).sort(), [200, 409, 409]);
   const [va, vb, vc] = await Promise.all([a, b, c].map(x.view)), R = x.sym.RELI.id, G = x.sym.GOLD.id;
   assert.equal(va.account.positions[R].long, 50); assert.equal(va.account.positions[G].short, 20);
-  assert.deepEqual(vb.account.positions, {}, 'an unconfirmed team makes no trades');
+  assert.equal(vb.account.positions[R].long, 200, 'an unconfirmed team trades its initial orders');
   assert.deepEqual(vc.account.positions, {}, 'an unsubmitted draft never trades');
-  assert.equal(va.trades[0].price, 250000, 'day 1 trades at the day 0 price'); assert.equal(vb.trades.length, 0);
+  assert.equal(va.trades[0].price, 250000, 'day 1 trades at the day 0 price'); assert.equal(vb.trades.length, 1);
   await assert.rejects(x.db.run(`INSERT INTO executions VALUES(${x.id},1,0)`), /duplicate key|unique/);
   await assert.rejects(x.db.run(`INSERT INTO trades(comp_id,team_id,day,asset_id,side,qty,price,value,realised,cash_after,source,reason,actor,at) SELECT comp_id,team_id,day,asset_id,side,qty,price,value,realised,cash_after,source,reason,actor,at FROM trades LIMIT 1`), /duplicate key|unique/);
 });
@@ -102,7 +102,7 @@ run('holdings carry forward: 100, 150, 150, 70 (spec section 8)', 1, {}, async (
   const [a] = x.teams, R = x.sym.RELI.id, plan = { 1: { buy: 100 }, 2: { buy: 50 }, 4: { sell: 80 } }, want = [100, 150, 150, 70];
   await x.admin.post(`${x.A}/start`);
   for (let d = 1; d <= 4; d++) {
-    await x.to('FINAL_EDIT', d); if (plan[d]) assert.equal((await x.submit(a, d, 'final', { RELI: plan[d] })).status, 200);
+    if (plan[d]) assert.equal((await x.trade(a, d, { RELI: plan[d] })).status, 200);
     await x.to('MARKET_CLOSE', d); assert.equal((await x.view(a)).account.positions[R].long, want[d - 1]);
   }
   const v = await x.view(a);
@@ -111,8 +111,8 @@ run('holdings carry forward: 100, 150, 150, 70 (spec section 8)', 1, {}, async (
 });
 
 run('every short is covered at the closing price and never carries over', 2, {}, async (x) => {
-  const [a, b] = x.teams, G = x.sym.GOLD, R = x.sym.RELI.id; await x.admin.post(`${x.A}/start`); await x.to('FINAL_EDIT');
-  assert.equal((await x.submit(a, 1, 'final', { GOLD: { short: 20 }, RELI: { buy: 10 } })).status, 200);
+  const [a, b] = x.teams, G = x.sym.GOLD, R = x.sym.RELI.id; await x.admin.post(`${x.A}/start`);
+  assert.equal((await x.trade(a, 1, { GOLD: { short: 20 }, RELI: { buy: 10 } })).status, 200);
   await x.to('MARKET_OPEN'); assert.equal((await x.view(a)).account.positions[G.id].short, 20);
   await x.to('MARKET_CLOSE');
   const v = await x.view(a), t = v.trades.filter((z) => z.side === 'cover'); assert.equal(t.length, 1);
@@ -126,9 +126,9 @@ run('every short is covered at the closing price and never carries over', 2, {},
 });
 
 for (const policy of ['auto', 'manual']) run(`margin breach with ${policy} policy`, 1, { marginPolicy: policy, closeShortsDaily: false }, async (x) => {
-  const [a] = x.teams; await x.admin.post(`${x.A}/start`); await x.to('FINAL_EDIT');
+  const [a] = x.teams; await x.admin.post(`${x.A}/start`);
   // Nearly all cash is tied up, then the shorted asset rises 5% at the close.
-  assert.equal((await x.submit(a, 1, 'final', { BTCM: { short: 60 }, RELI: { buy: 238 } })).status, 200);
+  assert.equal((await x.trade(a, 1, { BTCM: { short: 60 }, RELI: { buy: 238 } })).status, 200);
   await x.to('MARKET_CLOSE');
   const t = (await x.state()).teams[0], ev = (await x.view(a)).marginEvents;
   assert.equal(ev[0].type, 'breach');

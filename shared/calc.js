@@ -164,6 +164,79 @@ export function evaluateOrders(account, orders, prices, assets, rules) {
   return { ok: errors.length === 0, errors, assetErrors, warnings, shortfall, totals, trades, before, after, next };
 }
 
+const DIRECTION = { buy: 1, cover: 1, sell: -1, short: -1 };
+const units = (n) => n.toLocaleString('en-IN');
+/** Whole-unit range a final quantity may take. Rounded inwards, so it never leaves the percentage range. */
+export function quantityLimits(initial, pct) {
+  const b = toBps(pct);
+  return { min: Math.max(1, Math.ceil((initial * (10000 - b)) / 10000)), max: Math.floor((initial * (10000 + b)) / 10000) };
+}
+/** What a team may do on one side of one asset in final editing: 'limited', 'open', 'reverse', or barred as 'new' or 'reversal'. */
+export function sideRule(initial = {}, side, rules) {
+  if (initial[side]) return 'limited';
+  if (SIDES.some((s) => initial[s] && DIRECTION[s] !== DIRECTION[side])) return rules.allowReversal ? 'reverse' : 'reversal';
+  return rules.allowNewOrders ? 'open' : 'new';
+}
+/**
+ * Compares final orders with the frozen initial ones. Every asset and side is judged on its own.
+ * rules: { deviationPct, allowNewOrders, allowCancel, allowReversal }
+ * rows: one per asset and side: { assetId, side, initial, final, min, max, deviation, status }
+ */
+export function compareOrders(initial, final, assets, rules) {
+  const errors = [], assetErrors = {}, rows = [];
+  for (const id of new Set([...Object.keys(initial), ...Object.keys(final)])) {
+    const was = initial[id] ?? {}, is = final[id] ?? {}, a = assets[id], S = a?.symbol ?? 'Asset';
+    const sum = (o) => SIDES.reduce((t, s) => t + (o[s] ?? 0), 0);
+    const reversed = SIDES.some((s) => is[s] && sideRule(was, s, rules) === 'reverse');
+    const range = ({ min, max }) => (min === max ? units(min) : `${units(min)} to ${units(max)}`);
+    for (const side of SIDES) {
+      const q = was[side] ?? 0, f = is[side] ?? 0;
+      if (!q && !f) continue;
+      const row = { assetId: Number(id), side, initial: q, final: f, min: null, max: null, deviation: q ? ((f - q) / q) * 100 : null, status: 'within' };
+      const fail = (status, msg) => { row.status = status; errors.push(msg); (assetErrors[id] ??= []).push(msg); };
+      if (q) {
+        const lim = quantityLimits(q, rules.deviationPct); Object.assign(row, lim);
+        // An asset the organisers have just withdrawn cannot be ordered, so dropping it must stay possible.
+        const withdrawn = a && ((!a.active && (side === 'buy' || side === 'short')) || (side === 'short' && !a.shortable));
+        if (!f && reversed) row.status = 'reversed';
+        else if (!f && (rules.allowCancel || withdrawn)) row.status = 'cancelled';
+        else if (!f) fail('cancel_barred', `${S}: you cannot cancel your ${side} of ${units(q)}. Enter ${range(lim)}.`);
+        else if (f < lim.min || f > lim.max) fail('outside', `${S}: ${side} must be ${range(lim)}, within ${rules.deviationPct}% of your initial ${units(q)}.`);
+      } else {
+        const rule = sideRule(was, side, rules);
+        if (rule === 'new') fail('new_barred', `${S}: you did not submit an initial ${side}, so you cannot add one now.`);
+        else if (rule === 'reversal') fail('reversal_barred', `${S}: you cannot reverse direction after the initial orders. Remove the ${side}.`);
+        else if (rule === 'reverse') {
+          const lim = quantityLimits(sum(was), rules.deviationPct), total = sum(is); Object.assign(row, lim, { status: 'reversal' });
+          if (total < lim.min || total > lim.max) fail('outside', `${S}: a reversed order must be ${range(lim)}, within ${rules.deviationPct}% of your initial ${units(sum(was))}.`);
+        } else row.status = 'new';
+      }
+      rows.push(row);
+    }
+  }
+  return { ok: !errors.length, errors, assetErrors, rows };
+}
+
+/** Organisers' record: intended, confirmed and executed quantity for every team, day, asset and side. */
+export function intentTrail(orders, trades, assets, rules) {
+  const done = {}, finals = {}, key = (...k) => k.join(':');
+  for (const t of trades) if (t.source === 'order') { const k = key(t.day, t.teamId, t.assetId, t.side); done[k] = (done[k] ?? 0) + t.qty; }
+  for (const o of orders) if (o.stage === 'final') finals[key(o.day, o.teamId)] = o;
+  return orders.filter((o) => o.stage === 'initial').flatMap((o) => {
+    const f = finals[key(o.day, o.teamId)], base = { day: o.day, teamId: o.teamId };
+    const rows = compareOrders(o.orders, f?.orders ?? {}, assets, rules).rows.map((r) => {
+      const executed = done[key(o.day, o.teamId, r.assetId, r.side)] ?? 0;
+      return { ...base, ...r, final: f && f.source !== 'none' ? r.final : null, executed, deviation: r.initial ? ((executed - r.initial) / r.initial) * 100 : null, status: !f ? 'pending' : f.source === 'none' ? 'unconfirmed' : f.source === 'carried_from_intent' ? 'carried' : r.status };
+    });
+    return rows.length ? rows : [{ ...base, assetId: null, side: null, status: o.source === 'none' ? 'no_intent' : 'empty_intent' }];
+  });
+}
+export const TRAIL_STATUS = {
+  within: 'Within limit', outside: 'Outside limit', reversed: 'Replaced by reversal', reversal: 'Reversal', cancelled: 'Cancelled', new: 'New order',
+  cancel_barred: 'Cancelled against the rules', new_barred: 'New order against the rules', reversal_barred: 'Reversed against the rules',
+  pending: 'Not locked yet', unconfirmed: 'Not confirmed, no trade', carried: 'Not confirmed, initial used', no_intent: 'No initial submission', empty_intent: 'Submitted no trades',
+};
+
 export const MAX_DAILY_MOVE_PCT = 20;
 /** One message for each closing price that is further than the limit from the previous day's. prices: { [day]: paise } */
 export function priceLimitErrors(symbol, prices, days) {

@@ -14,6 +14,7 @@ This uses an embedded Postgres and takes about 30 seconds. To run the same tests
 | Simultaneous logins, role permissions, private news, hidden prices | `platform.test.js` |
 | Random news distribution | `platform.test.js` |
 | Submission, disclosure, final revisions, locking, simultaneous execution, duplicate prevention | `platform.test.js` |
+| Limits between initial and final orders, attempts to get around them, organiser record | `deviation.test.js` |
 | Several teams in one asset, continuous holdings, selling | `platform.test.js` |
 | Opening, covering and valuing shorts, insufficient and combined collateral | `calc.test.js` |
 | Margin breaches, automatic and manual | `calc.test.js`, `platform.test.js` |

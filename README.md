@@ -39,7 +39,8 @@ Money is stored as whole paise. The server decides every order window from store
 
 The brief left these open; the first three can be changed under Settings.
 
-- A team that does not confirm its final orders makes no trades that day. Its existing holdings carry forward unchanged.
+- Each final order stays within 50% of the initial quantity for that asset and side. Cancelling, reversing and adding orders are off by default. All of this is set before the start.
+- A team that submits no initial orders cannot trade that day. A team that does not confirm its final orders trades its initial ones.
 - A closing price can be at most 20% above or below the previous day's, for every asset. The site refuses anything further away, whether typed or imported.
 - Every open short is covered automatically at the day's closing price. Shorts never carry to the next day; long holdings do. Short collateral is checked when orders are submitted and again when they execute.
 - A team in margin breach at the close is squared off automatically: largest short first, only as many units as needed, then longs if cash is still negative.
