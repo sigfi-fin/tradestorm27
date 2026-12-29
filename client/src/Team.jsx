@@ -58,7 +58,7 @@ function useOrders(s, live) {
 }
 
 function Trade({ s, live, news, onNews }) {
-  const c = s.competition, O = useOrders(s, live), { stage, orders } = O;
+  const c = s.competition, daily = c.rules.closeShortsDaily, O = useOrders(s, live), { stage, orders } = O;
   const assets = useMemo(() => Object.fromEntries(s.assets.map((a) => [a.id, a])), [s.assets]);
   const prices = useMemo(() => Object.fromEntries(s.assets.map((a) => [a.id, a.price])), [s.assets]);
   // After execution the orders are already in the holdings, so nothing further is proposed.
@@ -81,16 +81,16 @@ function Trade({ s, live, news, onNews }) {
       {news.length > 0 && !done && <div className="ticker">{news.map((n) => <button type="button" key={n.id} onClick={onNews} title={n.content}><small>{n.asset ?? n.assetClass ?? 'Market'}</small>{n.headline}</button>)}</div>}
       <div className="terminal">
         <Panel title={stage === 'final' ? 'Final orders' : 'Order entry'} flush actions={<span className="muted">{stage ? O.saving : 'Order entry is closed'}</span>}>
-          <table className="orders"><thead><tr><th>Asset</th><th>Price</th><th>Long</th><th>Short</th><th>Value</th><th>Buy</th><th>Sell</th><th>Short</th><th>Cover</th><th>Order value</th><th>New qty</th><th>New value</th><th>Share</th></tr></thead>
+          <table className="orders"><thead><tr><th>Asset</th><th>Price</th><th>Long</th><th>Short</th><th>Value</th><th>Buy</th><th>Sell</th><th>Short</th>{!daily && <th>Cover</th>}<th>Order value</th><th>New qty</th><th>New value</th><th>Share</th></tr></thead>
             <tbody>{s.classes.filter((k) => s.assets.some((a) => a.classId === k.id)).map((k) => <Fragment key={k.id}>
-              <tr className="group"><th colSpan="13"><i style={{ background: classColor(s.classes, k.id) }} />{k.name}</th></tr>
+              <tr className="group"><th colSpan={daily ? 12 : 13}><i style={{ background: classColor(s.classes, k.id) }} />{k.name}</th></tr>
               {s.assets.filter((a) => a.classId === k.id).map((a) => {
                 const p = b.rows[a.id], n = v.rows[a.id], o = active[a.id] ?? {}, amount = SIDES.reduce((q, sd) => q + (o[sd] ?? 0) * a.price, 0), errs = ev.assetErrors[a.id];
                 return <Fragment key={a.id}><tr className={amount ? 'touched' : ''}>
                   <th title={a.descr}><b>{a.symbol}</b><small>{a.name}{!a.active && ' (inactive)'}</small></th><td>{price(a.price)}</td><td>{qty(p?.long)}</td><td className={p?.short ? 'down' : ''}>{qty(p?.short)}</td><td>{p ? inr(p.longValue - p.shortValue) : '–'}</td>
-                  {input(a, 'buy', !a.active)}{input(a, 'sell', !p?.long)}{input(a, 'short', !a.active || !a.shortable || !c.rules.allowShort)}{input(a, 'cover', !p?.short)}
+                  {input(a, 'buy', !a.active)}{input(a, 'sell', !p?.long)}{input(a, 'short', !a.active || !a.shortable || !c.rules.allowShort)}{!daily && input(a, 'cover', !p?.short)}
                   <td>{amount ? inr(amount) : '–'}</td><td className={n?.short ? 'down' : ''}>{n ? (n.short ? `−${qty(n.short)}` : qty(n.long)) : '–'}</td><td>{n ? inr(n.longValue - n.shortValue) : '–'}</td><td>{n ? pct(n.netPct) : '–'}</td>
-                </tr>{errs && <tr className="rowerr"><td colSpan="13">{errs.join(' ')}</td></tr>}</Fragment>;
+                </tr>{errs && <tr className="rowerr"><td colSpan={daily ? 12 : 13}>{errs.join(' ')}</td></tr>}</Fragment>;
               })}</Fragment>)}</tbody></table>
         </Panel>
         <aside>
@@ -101,13 +101,14 @@ function Trade({ s, live, news, onNews }) {
               <dt className="gap">Purchases</dt><dd className="gap">{inr(ev.totals.buy)}</dd>
               <dt>Sales</dt><dd>{inr(ev.totals.sell)}</dd>
               <dt>Short sales</dt><dd>{inr(ev.totals.short)}</dd>
-              <dt>Cost to cover shorts</dt><dd>{inr(ev.totals.cover)}</dd>
+              {!daily && <><dt>Cost to cover shorts</dt><dd>{inr(ev.totals.cover)}</dd></>}
               <dt className="gap">Collateral required</dt><dd className="gap">{inr(v.collateral)}</dd>
               <dt>Short proceeds held</dt><dd>{inr(v.restricted)}</dd>
               <dt>Cash left to use</dt><dd className={`strong ${v.available < 0 ? 'down' : ''}`}>{inr(v.available)}</dd>
               <dt>Portfolio value after</dt><dd className="strong">{inr(v.equity)}</dd>
             </dl>
             {ev.errors.length > 0 && <ul className="msgs bad" role="alert">{ev.errors.slice(0, 4).map((e) => <li key={e}>{e}</li>)}</ul>}
+            {daily && ev.totals.short > 0 && <p className="muted small">Shorts are closed automatically at today’s closing price.</p>}
             {ev.warnings.map((w) => <p key={w} className="msgs warn">{w}</p>)}
             {stage && <>
               <button type="button" className={`primary big ${upToDate ? 'ok' : ''}`} disabled={busy || !ev.ok || upToDate} onClick={send}>{busy ? 'Sending…' : upToDate ? (stage === 'initial' ? 'Intent submitted' : 'Final orders confirmed') : stage === 'initial' ? 'Submit Intent' : 'Confirm Final Orders'}</button>
@@ -169,7 +170,7 @@ function Portfolio({ s }) {
     </>
   );
 }
-const SOURCE = { order: 'Your order', square_off: 'Forced square-off', admin: 'SIGFi correction' };
+const SOURCE = { order: 'Your order', day_end: 'Closed at day end', square_off: 'Forced square-off', admin: 'SIGFi correction' };
 function Ledger({ s }) {
   if (!s.trades.length) return <Panel title="Trade history"><Empty>No trades have executed yet.</Empty></Panel>;
   return <Panel title="Trade history" flush><table className="grid"><thead><tr><th>Day</th><th className="l">Asset</th><th>Side</th><th>Quantity</th><th>Price</th><th>Value</th><th>Realised P&L</th><th>Cash after</th><th>Source</th></tr></thead><tbody>{[...s.trades].reverse().map((t) => <tr key={t.id}><th>Day {t.day}</th><td className="l">{s.assets.find((a) => a.id === t.assetId)?.symbol ?? 'Closed asset'}</td><td><Tag side={t.side}>{SIDE[t.side]}</Tag></td><td>{qty(t.qty)}</td><td>{price(t.price)}</td><td>{inr(t.value)}</td><td className={tone(t.realised)}>{t.realised ? signed(t.realised) : '–'}</td><td>{inr(t.cashAfter)}</td><td title={t.reason ?? ''}>{SOURCE[t.source]}</td></tr>)}</tbody></table></Panel>;

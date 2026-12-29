@@ -152,7 +152,7 @@ export function evaluateOrders(account, orders, prices, assets, rules) {
         ? `Insufficient collateral: open shorts need ${rupees(after.collateral)} reserved. Additional cash required: ${rupees(shortfall)}.`
         : `Insufficient cash: these orders need ${rupees(shortfall)} more than you have available.`);
     }
-  } else if (after.shortValue > 0 && after.available < after.collateral * 0.1) {
+  } else if (!rules.closeShortsDaily && after.shortValue > 0 && after.available < after.collateral * 0.1) {
     warnings.push('Thin margin: a small rise in your shorted assets could trigger a margin breach.');
   }
   if (rules.maxAssetPct) {
@@ -162,6 +162,13 @@ export function evaluateOrders(account, orders, prices, assets, rules) {
     }
   }
   return { ok: errors.length === 0, errors, assetErrors, warnings, shortfall, totals, trades, before, after, next };
+}
+
+/** Covers every open short at the given prices, for the end of the trading day. */
+export function coverAllShorts(account, prices) {
+  const next = cloneAccount(account);
+  const trades = Object.entries(account.positions).filter(([, p]) => p.short).map(([id, p]) => applyTrade(next, id, 'cover', p.short, prices[id]));
+  return { next, trades };
 }
 
 /**
