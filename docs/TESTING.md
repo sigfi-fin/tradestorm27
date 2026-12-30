@@ -29,9 +29,9 @@ Do this in a sandbox on the real address.
 
 1. Load the sample data and add as many teams as you expect.
 2. Sign in on several laptops, two of them as the same team. Check that the timers match and the shared draft stays in step.
-3. Submit intentions, refresh the page and check that the draft and timer are unchanged.
+3. Submit an Order Book, refresh the page and check that the draft and timer are unchanged.
 4. Turn one laptop's Wi-Fi off and on during an order window. It should show Reconnecting, then catch up.
-5. Reveal intentions, change an order in final editing, and check that other teams still see the original.
+5. Reveal the Order Books, change an order in final editing, and check that other teams still see the original.
 6. Try to short more than the cash allows. The site should state the extra cash needed.
 7. Pause and resume. Every timer should freeze and continue together.
 8. Close the market and compare one team's value with your own spreadsheet.

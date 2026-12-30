@@ -43,5 +43,5 @@ run('complete seven-day competition with 15 teams reconciles to the paisa', 15, 
   assert.equal((await x.admin.get(`${x.A}/snapshots`)).data.length, 15 * 8);
   assert.deepEqual(f.leaderboard.map((r) => r.equity), f.leaderboard.map((r) => r.equity).sort((a, b) => b - a));
   const ex = await fetch(`${x.base}${x.A}/export`, { headers: { cookie: x.admin.cookie() } }); assert.equal(ex.status, 200); const buf = Buffer.from(await ex.arrayBuffer()); assert.equal((await readTable(buf)).length, 15);
-  for (const n of ['Teams', 'Assets', 'Price matrix', 'News', 'News allocations', 'Initial intentions', 'Final orders', 'Order changes', 'Intended vs executed', 'Executed trades', 'Daily holdings', 'Class allocations', 'Daily portfolios', 'Rankings', 'Margin events', 'Admin log']) assert.ok((await x.admin.get(`${x.A}/export?sheet=${encodeURIComponent(n)}`)).text.split('\n').length > 1, n);
+  for (const n of ['Teams', 'Assets', 'Price matrix', 'News', 'News allocations', 'Order Book', 'Final orders', 'Order changes', 'Order Book vs executed', 'Executed trades', 'Daily holdings', 'Class allocations', 'Daily portfolios', 'Rankings', 'Margin events', 'Admin log']) assert.ok((await x.admin.get(`${x.A}/export?sheet=${encodeURIComponent(n)}`)).text.split('\n').length > 1, n);
 });

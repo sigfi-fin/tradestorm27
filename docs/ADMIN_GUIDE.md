@@ -19,9 +19,9 @@ The large blue button always performs the next step. In automatic mode the steps
 | --- | --- |
 | Start trading day | The day is announced |
 | Release news | Each team sees its own cards |
-| Open initial orders | Teams enter and submit intentions |
-| Close initial orders | Intentions are frozen permanently |
-| Reveal intentions | Every team sees every team's intentions |
+| Open initial orders | Teams enter orders and submit their Order Book |
+| Close initial orders | Every Order Book is frozen permanently |
+| Reveal Order Book | Every team sees every team's Order Book |
 | Open final editing | Teams revise privately, within the limits below, and confirm |
 | Lock orders | No more changes |
 | Execute orders | All valid orders trade at the previous close |
@@ -36,18 +36,19 @@ The large blue button always performs the next step. In automatic mode the steps
 Set these under Settings before the start. They cannot change afterwards.
 
 - Each final order must stay within 50% of the quantity frozen when the initial window closed, so 1,000 can become 500 to 1,500. Buy, sell, short and cover are judged separately for each asset. Ranges are whole units, rounded inwards: 5 can become 3 to 7, and 1 stays 1.
-- Cancelling an order, reversing its direction and adding an asset or order type that was not in the initial orders are not allowed unless you switch them on.
-- A team that submits no initial orders cannot trade that day.
-- If a team does not confirm final orders, its initial orders execute. Settings can change this to no trades.
+- Cancelling an order and reversing its direction are not allowed unless you switch them on.
+- A team can add up to 3 assets that were not in its Order Book, bought or shorted, up to ₹1,00,000 in each. Selling a holding that was not in the Order Book also uses one of the 3. Set the number to 0 to allow none.
+- A team that submits no Order Book can only trade those 3 extras that day.
+- If a team does not confirm final orders, its Order Book executes. Settings can change this to no trades.
 - Final orders must also pass the cash, holdings and collateral checks.
 
-**Orders and ledger**, then **Intended vs executed**, compares both for every team and day. The same table is under Exports. Teams cannot see it. A correcting trade booked by an organiser is not bound by these limits.
+**Orders and ledger**, then **Order Book vs executed**, compares both for every team and day. The same table is under Exports. Teams cannot see it. A correcting trade booked by an organiser is not bound by these limits.
 
 ## Watch
 
 - **Live portfolios**: every team's cash, collateral, profit and positions, now or at any day's close.
 - **Exposure**: gross, net, long and short by asset class, with money and percentage. Type 20 in the highlight box to spot teams at or above 20%. Use the last table for bonus points based on each day's close. Shorts have already been closed by then, so to see short exposure look during **Market open**.
-- **Orders and ledger**: intentions, final orders, trades, margin events and the audit log.
+- **Orders and ledger**: Order Books, final orders, trades, margin events and the audit log.
 - **Leaderboard**: hidden from teams until you choose otherwise on Market control.
 
 ## Fix problems

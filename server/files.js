@@ -70,7 +70,7 @@ export async function buildExports(db, engine, views, id) {
     const lines = Object.entries(o.orders).flatMap(([a, q]) => SIDES.filter((s) => q[s]).map((s) => [o.day, T[o.teamId], A[a]?.symbol, s, q[s], o.source]));
     return lines.length ? lines : [[o.day, T[o.teamId], '', 'none', 0, o.source]];
   })];
-  sheets['Initial intentions'] = sheet('initial'); sheets['Final orders'] = sheet('final');
+  sheets['Order Book'] = sheet('initial'); sheets['Final orders'] = sheet('final');
   const diff = [['Day', 'Team', 'Asset', 'Side', 'Initial quantity', 'Final quantity', 'Change']];
   for (const f of act.orders.filter((o) => o.stage === 'final')) {
     const i = act.orders.find((o) => o.stage === 'initial' && o.day === f.day && o.teamId === f.teamId)?.orders ?? {};
@@ -80,7 +80,7 @@ export async function buildExports(db, engine, views, id) {
     }
   }
   sheets['Order changes'] = diff;
-  sheets['Intended vs executed'] = [['Day', 'Team', 'Asset', 'Side', 'Initial quantity', 'Minimum allowed', 'Maximum allowed', 'Confirmed quantity', 'Executed quantity', 'Executed against initial %', 'Result'],
+  sheets['Order Book vs executed'] = [['Day', 'Team', 'Asset', 'Side', 'Initial quantity', 'Minimum allowed', 'Maximum allowed', 'Confirmed quantity', 'Executed quantity', 'Executed against initial %', 'Result'],
     ...intentTrail(act.orders, act.trades, A, c.config).map((x) => [x.day, T[x.teamId], A[x.assetId]?.symbol ?? '', x.side ?? '', x.initial ?? '', x.min ?? '', x.max ?? '', x.final ?? '', x.executed ?? '', x.deviation == null ? '' : p2(x.deviation), TRAIL_STATUS[x.status]])];
   sheets['Executed trades'] = [['Trade ID', 'Day', 'Team', 'Asset', 'Side', 'Quantity', 'Price', 'Value', 'Realised P&L', 'Cash after', 'Source', 'Reason', 'By', 'Time (UTC)'],
     ...act.trades.map((t) => [t.id, t.day, T[t.teamId], A[t.assetId]?.symbol, t.side, t.qty, r(t.price), r(t.value), r(t.realised), r(t.cashAfter), t.source, t.reason ?? '', t.actor, iso(t.at)])];

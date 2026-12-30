@@ -34,7 +34,7 @@ test('new orders, cancellation and reversal follow their settings', () => {
   assert.equal(compareOrders({ 1: { buy: 100 } }, {}, gone, RULES).ok, true, 'a withdrawn asset can be dropped');
 });
 
-run('the server holds final orders to the frozen initial ones, whatever is sent', 3, {}, async (x) => {
+run('the server holds final orders to the frozen initial ones, whatever is sent', 3, { extraAssets: 0 }, async (x) => {
   const [a, b, c] = x.teams, R = x.sym.RELI.id, G = x.sym.GOLD.id, fin = (o, t = a) => x.submit(t, 1, 'final', o);
   await x.admin.post(`${x.A}/start`); await x.to('INITIAL_ORDERS');
   await x.submit(a, 1, 'initial', { RELI: { buy: 100 }, GOLD: { short: 10 } }); await x.submit(b, 1, 'initial', { RELI: { buy: 100 } });
@@ -44,7 +44,7 @@ run('the server holds final orders to the frozen initial ones, whatever is sent'
   const G10 = { GOLD: { short: 10 } };
   for (const [o, why] of [
     [{ RELI: { buy: 49 }, ...G10 }, /50 to 150/], [{ RELI: { buy: 151 }, ...G10 }, /50 to 150/], [{ RELI: { buy: 100 } }, /cannot cancel your short/], [{}, /cannot cancel/],
-    [{ RELI: { short: 100 }, ...G10 }, /cannot/], [{ RELI: { buy: 100 }, ...G10, BTCM: { buy: 1 } }, /BTCM: you did not submit/],
+    [{ RELI: { short: 100 }, ...G10 }, /cannot/], [{ RELI: { buy: 100 }, ...G10, BTCM: { buy: 1 } }, /BTCM: a buy was not in your Order Book/],
   ]) { const r = await fin(o); assert.equal(r.status, 422, JSON.stringify(o)); assert.match(r.data.errors.join(' '), why); }
   // Repeated submissions are each measured from the original 100, so they cannot creep.
   assert.equal((await fin({ RELI: { buy: 150 }, ...G10 })).status, 200);
@@ -66,7 +66,29 @@ run('the server holds final orders to the frozen initial ones, whatever is sent'
   const act = (await x.admin.get(`${x.A}/activity`)).data, trail = intentTrail(act.orders, act.trades, Object.fromEntries((await x.state()).assets.map((z) => [z.id, z])), (await x.state()).competition.config);
   assert.deepEqual(trail.map((r) => [r.initial, r.executed, r.status]), [[100, 150, 'within'], [10, 15, 'within'], [100, 100, 'carried'], [undefined, undefined, 'no_intent']]);
   assert.equal((await a.get(`${x.A}/activity`)).status, 403);
-  assert.match((await x.admin.get(`${x.A}/export?sheet=${encodeURIComponent('Intended vs executed')}`)).text, /1,Team 1,RELI,buy,100,50,150,150,150,50,Within limit/);
+  assert.match((await x.admin.get(`${x.A}/export?sheet=${encodeURIComponent('Order Book vs executed')}`)).text, /1,Team 1,RELI,buy,100,50,150,150,150,50,Within limit/);
+});
+
+test('extra assets: up to three, each within its own value limit', () => {
+  const R = { ...RULES, extraAssets: 3, extraCap: 10_000_000, extraCapTotal: false, extraShort: true }, P = { 1: 250_000, 2: 100_000, 3: 100_000, 4: 100_000, 5: 100_000 };
+  const as = Object.fromEntries(Object.keys(P).map((i) => [i, { symbol: `A${i}`, active: true, shortable: true }])), go = (f, r = {}, i = { 1: { buy: 10 } }) => compareOrders(i, { ...i, ...f }, as, { ...R, ...r }, P);
+  assert.equal(go({ 2: { buy: 100 }, 3: { short: 100 }, 4: { buy: 100 } }).ok, true, 'exactly 1 lakh in each'); assert.equal(go({ 2: { buy: 101 } }).ok, false); assert.equal(go({ 2: { short: 101 } }).ok, false);
+  const four = go({ 2: { buy: 1 }, 3: { buy: 1 }, 4: { buy: 1 }, 5: { buy: 1 } }); assert.equal(four.ok, false); assert.equal(four.errors.length, 1); assert.equal(four.extras, 4);
+  assert.equal(go({ 1: { buy: 10, short: 1 } }).ok, false, 'an asset in the Order Book is not an extra'); assert.equal(go({ 2: { buy: 60, sell: 60 } }).ok, false, 'both sides count towards one limit');
+  assert.equal(go({ 2: { buy: 60 }, 3: { buy: 60 } }, { extraCapTotal: true }).ok, false); assert.equal(go({ 2: { short: 1 } }, { extraShort: false }).ok, false); assert.equal(go({ 2: { buy: 1 } }, { extraAssets: 0 }).ok, false);
+  assert.equal(go({ 2: { buy: 100 } }, {}, {}).ok, true, 'extras do not need an Order Book');
+});
+
+run('the server applies the extra asset limits by default', 1, {}, async (x) => {
+  const [a] = x.teams, fin = (o) => x.submit(a, 1, 'final', { RELI: { buy: 10 }, ...o }), s = Object.keys(x.sym).filter((k) => k !== 'RELI'), cap = (k) => Math.floor(10_000_000 / x.sym[k].prices[0]);
+  await x.admin.post(`${x.A}/start`); await x.to('INITIAL_ORDERS'); await x.submit(a, 1, 'initial', { RELI: { buy: 10 } }); await x.to('FINAL_EDIT');
+  const [p, q, r, t] = s;
+  assert.equal((await fin({ [p]: { buy: cap(p) + 1 } })).status, 422); assert.equal((await fin({ [p]: { short: cap(p) + 1 } })).status, 422);
+  assert.equal((await fin({ [p]: { buy: 1 }, [q]: { buy: 1 }, [r]: { buy: 1 }, [t]: { buy: 1 } })).status, 422);
+  assert.equal((await fin({ [p]: { buy: 1 }, [q]: { buy: 1 }, [r]: { buy: 1 } })).status, 200);
+  assert.equal((await fin({ [p]: { buy: cap(p) }, [t]: { short: cap(t) } })).status, 200, 'a new submission replaces the last, so extras never pile up');
+  await x.to('MARKET_OPEN'); const pos = (await x.view(a)).account.positions;
+  assert.equal(Object.keys(pos).length, 3); assert.equal(pos[x.sym[p].id].long, cap(p)); assert.equal(pos[x.sym[t].id].short, cap(t));
 });
 
 run('cash is still checked when the change is inside the limit', 1, {}, async (x) => {

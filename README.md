@@ -1,6 +1,6 @@
 # Trade Storm
 
-A multi-asset trading competition platform, organised by SIGFi, the Finance Interest Group of IIM Lucknow. Around 10 to 15 teams trade seven simulated days in about two hours, with private news, disclosed intentions, private final orders and collateralised short selling.
+A multi-asset trading competition platform, organised by SIGFi, the Finance Interest Group of IIM Lucknow. Around 10 to 15 teams trade seven simulated days in about two hours, with private news, disclosed Order Books, private final orders and collateralised short selling.
 
 - [Deployment guide](docs/DEPLOY.md): put it online on free Vercel and Supabase plans
 - [Admin guide](docs/ADMIN_GUIDE.md): prepare and run a competition
@@ -39,8 +39,8 @@ Money is stored as whole paise. The server decides every order window from store
 
 The brief left these open; the first three can be changed under Settings.
 
-- Each final order stays within 50% of the initial quantity for that asset and side. Cancelling, reversing and adding orders are off by default. All of this is set before the start.
-- A team that submits no initial orders cannot trade that day. A team that does not confirm its final orders trades its initial ones.
+- Each final order stays within 50% of the initial quantity for that asset and side. Cancelling and reversing are off by default. A team can add up to 3 assets that were not in its Order Book, up to ₹1,00,000 in each, bought or shorted. All of this is set before the start.
+- A team that submits no Order Book can only trade those extras that day. A team that does not confirm its final orders trades its Order Book.
 - A closing price can be at most 20% above or below the previous day's, for every asset. The site refuses anything further away, whether typed or imported.
 - Every open short is covered automatically at the day's closing price. Shorts never carry to the next day; long holdings do. Short collateral is checked when orders are submitted and again when they execute.
 - A team in margin breach at the close is squared off automatically: largest short first, only as many units as needed, then longs if cash is still negative.
