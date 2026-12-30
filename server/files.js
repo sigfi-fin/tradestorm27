@@ -65,7 +65,7 @@ export async function buildExports(db, engine, views, id) {
   sheets['Price matrix'] = priceSheet(v.assets, v.classes, c.config.days);
   sheets['News'] = [['ID', 'Day', 'Headline', 'Content', 'Asset', 'Asset Class'], ...news.cards.map((n) => [n.id, n.day, n.headline, n.content, A[n.assetId]?.symbol ?? '', C[n.classId] ?? ''])];
   const N = Object.fromEntries(news.cards.map((n) => [n.id, n]));
-  sheets['News allocations'] = [['Day', 'Team', 'Card', 'News ID', 'Headline'], ...news.allocations.map((x) => [x.day, T[x.teamId], x.slot + 1, x.newsId, N[x.newsId]?.headline])];
+  sheets['News allocations'] = [['Day', 'Team', 'Card', 'News ID', 'Headline', 'Extra'], ...news.allocations.map((x) => [x.day, T[x.teamId], x.slot + 1, x.newsId, N[x.newsId]?.headline, x.slot >= c.config.newsPerTeam ? 'Yes' : ''])];
   const sheet = (stage) => [['Day', 'Team', 'Asset', 'Side', 'Quantity', 'Order source'], ...act.orders.filter((o) => o.stage === stage).flatMap((o) => {
     const lines = Object.entries(o.orders).flatMap(([a, q]) => SIDES.filter((s) => q[s]).map((s) => [o.day, T[o.teamId], A[a]?.symbol, s, q[s], o.source]));
     return lines.length ? lines : [[o.day, T[o.teamId], '', 'none', 0, o.source]];

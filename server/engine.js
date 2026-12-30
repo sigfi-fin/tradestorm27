@@ -140,6 +140,27 @@ export function createEngine(db, { now = Date.now } = {}) {
     for (const [t, cards] of Object.entries(hands)) for (const [i, n] of cards.entries()) await db.run('INSERT INTO news_alloc VALUES(?,?,?,?,?)', c.id, Number(t), day, i, n);
   }
 
+  /** Deals one team more of today's cards at random after the release. Later days are dealt as usual. */
+  async function sendExtraNews(id, { teamId, day, count }, actor) {
+    if (!Number.isInteger(count) || count < 1) bad('Choose how many cards to send.');
+    return db.tx(async () => {
+      const c = await comp(id), t = await db.get('SELECT * FROM teams WHERE id = ? AND comp_id = ?', Number.isInteger(teamId) ? teamId : 0, id);
+      if (!t) throw new HttpError(404, 'Team not found.');
+      if (!t.active) bad(`${t.name} is disabled.`);
+      if (!['running', 'paused'].includes(c.status) || c.day !== day) conflict('Extra news can only be sent for the current day.');
+      if (!(await released(id, day))) conflict('Release the day’s news first.');
+      if (PHASE_INDEX[c.phase] > PHASE_INDEX.FINAL_EDIT) conflict('Orders are locked for today, so extra news can no longer help.');
+      const pool = await db.all('SELECT id, headline FROM news WHERE comp_id = ? AND day = ?', id, day), held = await db.all('SELECT news_id, slot FROM news_alloc WHERE team_id = ? AND day = ?', teamId, day);
+      const left = pool.filter((n) => !held.some((h) => h.news_id === n.id));
+      if (count > left.length) bad(left.length ? `${t.name} can receive at most ${left.length} more card${left.length > 1 ? 's' : ''} today.` : `${t.name} already has all of today’s cards.`);
+      const cards = Array.from({ length: count }, () => left.splice(crypto.randomInt(left.length), 1)[0]);
+      let slot = Math.max(c.config.newsPerTeam - 1, ...held.map((h) => h.slot));
+      for (const n of cards) await db.run('INSERT INTO news_alloc VALUES(?,?,?,?,?)', id, teamId, day, ++slot, n.id);
+      await audit(id, actor, 'extra_news_sent', { team: t.name, day, cards: cards.map((n) => n.headline) });
+      return { sent: cards.length };
+    });
+  }
+
   // ---------- readiness ----------
   async function pricesOutsideLimit(c, assetId) {
     const by = {};
@@ -525,7 +546,7 @@ export function createEngine(db, { now = Date.now } = {}) {
   }
 
   return {
-    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, preflight, pricesOutsideLimit, leaderboard, openStage,
+    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, sendExtraNews, preflight, pricesOutsideLimit, leaderboard, openStage,
     start, pause, resume, advance, settle, adjustTime, updateConfig, saveDraft, submit, adminTrade, adminCash, adminSquareOff,
     createCompetition, cloneCompetition, resetSandbox,
   };

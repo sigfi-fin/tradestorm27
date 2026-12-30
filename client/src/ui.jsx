@@ -26,6 +26,16 @@ export function Act({ run, children, className = '', confirm, onDone, ...rest })
   };
   return <span className="act"><button type="button" className={`${className} ${sure ? 'sure' : ''}`} onClick={go} {...rest} disabled={busy || rest.disabled}>{busy ? 'Working…' : sure ? confirm : children}</button>{err && <span className="err" role="alert">{err}</span>}</span>;
 }
+const MEDAL = { 1: ['gold', '1st'], 2: ['silver', '2nd'], 3: ['bronze', '3rd'] };
+/** The top three ranks on a podium. Teams that tie stand together, and a rank nobody holds has no step. rows: [{ teamId, name, rank }] */
+export function Podium({ rows, mine, detail }) {
+  if (rows.length < 2 || rows.every((r) => r.rank === 1)) return <p className="level">All teams are level. The podium appears once someone takes the lead.</p>;
+  return <ol className="podium">{[2, 1, 3].map((k) => [k, rows.filter((r) => r.rank === k)]).filter(([, g]) => g.length).map(([k, g]) => <li key={k} className={MEDAL[k][0]} value={k}>
+    <div className="winners">{g.slice(0, 3).map((r) => <div key={r.teamId} className={`winner ${r.teamId === mine ? 'mine' : ''}`}><strong>{r.name}</strong>{r.teamId === mine && <small>Your team</small>}{detail && <span>{detail(r)}</span>}</div>)}{g.length > 3 && <small>and {g.length - 3} more</small>}</div>
+    <svg className="medal" viewBox="0 0 64 76" aria-hidden="true">{k === 1 && <path className="crown" d="M14 20 10 3l12 8L32 0l10 11 12-8-4 17z" />}<circle className="rim" cx="32" cy="48" r="26" /><circle className="face" cx="32" cy="48" r="20" /><text x="32" y="56" textAnchor="middle">{k}</text></svg>
+    <div className="step"><b>{MEDAL[k][1]}</b>{g.length > 1 && <small>{g.length} teams tied</small>}</div>
+  </li>)}</ol>;
+}
 export function Modal({ title, onClose, children, wide }) {
   const ref = useRef(null);
   useEffect(() => { ref.current.showModal(); }, []);

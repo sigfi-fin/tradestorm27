@@ -216,3 +216,18 @@ run('no price may move more than 20% in a day, typed or imported', 1, {}, async 
   const imp = await x.admin.post(`${x.A}/prices/import`, Buffer.from('Symbol,Day 3,Day 4\nBTCM,5790,7000\n')); assert.equal(imp.status, 400); assert.match(imp.data.error, /Row 2: BTCM day 4/);
   await x.admin.post(`${x.A}/start`); assert.equal((await put([[4, '121']], 'Correction')).status, 400); assert.equal((await put([[4, '120']], 'Correction')).status, 200);
 });
+
+run('extra news reaches one team only, after the release and before final orders lock', 3, {}, async (x) => {
+  const [a, b] = x.teams, st = await x.state(), id = st.teams[0].id, news = async () => (await x.admin.get(`${x.A}/news`)).data;
+  const send = (count, day = 1, teamId = id, by = x.admin) => by.post(`${x.A}/news/extra`, { teamId, day, count });
+  await x.admin.post(`${x.A}/start`); assert.equal((await send(1)).status, 409, 'before the release');
+  await x.to('INITIAL_ORDERS'); const before = await x.view(b), mine = (await x.view(a)).news.map((n) => n.id);
+  assert.equal((await send(1, 1, id, a)).status, 403); for (const n of [0, -1, 1.5, '2', 7]) assert.equal((await send(n)).status, 400, `count ${n}`); assert.equal((await send(1, 1, 99999)).status, 404); assert.equal((await send(1, 2)).status, 409);
+  assert.equal((await x.view(a)).news.length, 4, 'refusals change nothing');
+  assert.equal((await send(2)).status, 200); const today = new Set((await news()).cards.filter((n) => n.day === 1).map((n) => n.id));
+  const v = await x.view(a); assert.equal(v.news.length, 6); assert.equal(new Set(v.news.map((n) => n.id)).size, 6, 'no repeats'); assert.ok(v.news.every((n) => today.has(n.id)), 'only today’s cards'); assert.deepEqual(v.news.map((n) => n.extra), [false, false, false, false, true, true]); assert.deepEqual(v.news.slice(0, 4).map((n) => n.id), mine);
+  const other = await x.view(b); assert.deepEqual(other.news, before.news); assert.ok(!JSON.stringify(other).includes('"extra":true'), 'other teams get no hint');
+  assert.ok((await x.admin.get(`${x.A}/activity`)).data.audit.some((e) => e.type === 'extra_news_sent' && e.detail.cards.length === 2));
+  await x.to('FINAL_EDIT'); assert.equal((await send(4)).status, 200); assert.equal((await send(1)).status, 400, 'nothing left to give'); await x.to('ORDER_LOCK'); assert.equal((await send(1)).status, 409);
+  await x.to('INITIAL_ORDERS', 2); assert.equal((await x.view(a)).news.filter((n) => n.day === 2).length, 4, 'the next day is back to normal');
+});

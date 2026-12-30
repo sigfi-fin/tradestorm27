@@ -51,9 +51,9 @@ export function createViews(db, engine) {
         initial: { draft: await draft('initial'), submitted: (await latest(user.id, day, 'initial')), locked: initialSnap ? { orders: J(initialSnap.orders), source: initialSnap.source } : null },
         final: { draft: await draft('final'), submitted: (await latest(user.id, day, 'final')), locked: finalSnap ? { orders: J(finalSnap.orders), source: finalSnap.source } : null },
       },
-      news: (await db.all(`SELECT n.id, a.day, n.headline, n.content, s.symbol AS asset, k.name AS "assetClass" FROM news_alloc a
+      news: (await db.all(`SELECT n.id, a.day, a.slot, n.headline, n.content, s.symbol AS asset, k.name AS "assetClass" FROM news_alloc a
         JOIN news_releases r ON r.comp_id = a.comp_id AND r.day = a.day JOIN news n ON n.id = a.news_id
-        LEFT JOIN assets s ON s.id = n.asset_id LEFT JOIN classes k ON k.id = n.class_id WHERE a.team_id = ? ORDER BY a.day DESC, a.slot`, user.id)),
+        LEFT JOIN assets s ON s.id = n.asset_id LEFT JOIN classes k ON k.id = n.class_id WHERE a.team_id = ? ORDER BY a.day DESC, a.slot`, user.id)).map(({ slot, ...n }) => ({ ...n, extra: slot >= c.config.newsPerTeam })),
       disclosures: await disclosures(c, revealedThrough(c)),
       trades: (await trades('team_id = ?', user.id)).map(({ actor, teamId, ...t }) => t),
       snapshots: (await db.all('SELECT day, data FROM snapshots WHERE team_id = ? ORDER BY day', user.id)).map((s) => { const d = J(s.data); return { day: s.day, equity: d.equity, dailyReturn: d.dailyReturn, cumReturn: d.cumReturn }; }),

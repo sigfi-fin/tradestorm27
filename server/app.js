@@ -326,6 +326,8 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   }));
   admin.post(`${C}/news/allocate`, act(async (id, b, by) => { const c = await editableDay(id, b.day); await db.tx(async () => { await engine.ensureAllocation(c, b.day, { regenerate: true }); await engine.audit(id, by, 'news_allocated', { day: b.day }); }); }));
 
+  admin.post(`${C}/news/extra`, act((id, b, by) => engine.sendExtraNews(id, b, by)));
+
   // Exports
   const file = (res, name, type, body) => res.set({ 'Content-Type': type, 'Content-Disposition': `attachment; filename="${name}"` }).send(body);
   admin.get(`${C}/template/:kind`, async (req, res) => {

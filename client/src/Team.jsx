@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { MAX_QTY, SIDES, compareOrders, evaluateOrders, quantityLimits, sideRule, exposures, normaliseOrders, valuePortfolio } from '../../shared/calc.js';
 import { phaseInfo } from '../../shared/phases.js';
 import { api, useLive } from './api.js';
-import { AllocationBars, DayLine, Empty, Panel, PhaseRail, Stat, Tabs, Tag, TopBar, classColor } from './ui.jsx';
+import { AllocationBars, DayLine, Empty, Panel, PhaseRail, Podium, Stat, Tabs, Tag, TopBar, classColor } from './ui.jsx';
 import { SIDE, inr, pct, price, qty, ret, signed, time, tone } from './format.js';
 
 const CLIENT = Math.random().toString(36).slice(2);
@@ -10,12 +10,15 @@ const same = (a, b) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
 
 export default function Team({ onSignOut }) {
   const live = useLive('/team/state', '/pulse'), s = live.state;
-  const [tab, setTab] = useState('trade'), [seen, setSeen] = useState(0);
+  const [tab, setTab] = useState('trade'), [seen, setSeen] = useState({ day: 0, count: 0 });
   const newsToday = s?.news.filter((n) => n.day === s.competition.day) ?? [];
+  // Reading the News tab marks today's cards as seen, including extra ones that arrive while it is open.
+  const today = s?.competition.day, held = newsToday.length;
+  useEffect(() => { if (tab === 'news' && today) setSeen({ day: today, count: held }); }, [tab, today, held]);
   if (!s) return <><TopBar live={live} who="" onSignOut={onSignOut} /><Empty>{live.error ?? 'Loading your terminal…'}</Empty></>;
-  const c = s.competition, unread = newsToday.length && seen !== c.day && c.status !== 'finished' ? newsToday.length : 0;
+  const c = s.competition, unread = c.status === 'finished' ? 0 : Math.max(0, held - (seen.day === c.day ? seen.count : 0)), extra = unread ? Math.min(unread, newsToday.filter((n) => n.extra).length) : 0;
   const tabs = [['trade', 'Trade'], ['news', 'News', tab === 'news' ? 0 : unread], ['rivals', 'Competitor intelligence'], ['portfolio', 'Portfolio'], ['ledger', 'Trade history'], ...(s.leaderboard ? [['board', 'Leaderboard']] : [])];
-  const open = (t) => { setTab(t); if (t === 'news') setSeen(c.day); };
+  const open = setTab;
   return (
     <>
       <TopBar comp={c} live={live} who={s.team.name} onSignOut={onSignOut} />
@@ -23,6 +26,7 @@ export default function Team({ onSignOut }) {
       <PhaseRail comp={c} />
       <Tabs tabs={tabs} value={tab} onChange={open} />
       <main className="page">
+        {extra > 0 && tab !== 'news' && <div className="banner bonus" role="status"><strong>Extra news</strong><span>SIGFi has given your team {extra} extra news card{extra > 1 ? 's' : ''} today.</span><button type="button" onClick={() => open('news')}>Read now</button></div>}
         {c.status === 'setup' ? <Panel title={c.name}><Empty>The competition has not started. This page will come alive when SIGFi opens Day 1.</Empty></Panel>
           : tab === 'trade' ? <Trade key={c.day} s={s} live={live} news={newsToday} onNews={() => open('news')} />
             : tab === 'news' ? <News s={s} /> : tab === 'rivals' ? <Rivals s={s} /> : tab === 'portfolio' ? <Portfolio s={s} /> : tab === 'board' && s.leaderboard ? <Board s={s} /> : <Ledger s={s} />}
@@ -86,7 +90,7 @@ function Trade({ s, live, news, onNews }) {
   return (
     <>
       <div className={`banner ${stage ? 'go' : ''}`}><strong>{c.status === 'finished' ? 'The competition has finished.' : c.status === 'paused' ? 'The competition is paused.' : phaseInfo(c.phase).label}</strong><span>{c.status === 'running' ? phaseInfo(c.phase).hint : c.status === 'paused' ? 'The clock is frozen for everyone. Your draft is safe.' : 'Final portfolios are shown below.'}</span></div>
-      {news.length > 0 && !done && <div className="ticker">{news.map((n) => <button type="button" key={n.id} onClick={onNews} title={n.content}><small>{n.asset ?? n.assetClass ?? 'Market'}</small>{n.headline}</button>)}</div>}
+      {news.length > 0 && !done && <div className="ticker">{news.map((n) => <button type="button" key={n.id} onClick={onNews} title={n.content}><small>{n.asset ?? n.assetClass ?? 'Market'}{n.extra && <b className="bonus-tag">Extra</b>}</small>{n.headline}</button>)}</div>}
       <div className="terminal">
         <div className="stack">
         <Panel title={stage === 'final' ? 'Final orders' : 'Order entry'} flush actions={<><span className="muted">{stage ? O.saving : 'Order entry is closed'}</span><div className="seg" role="group" aria-label="Enter orders by"><button type="button" aria-pressed={!byAmount} onClick={() => orderBy(false)}>Quantity</button><button type="button" aria-pressed={byAmount} onClick={() => orderBy(true)}>Amount ₹</button></div></>}>
@@ -172,7 +176,7 @@ function Limits({ s, dev }) {
 function News({ s }) {
   const days = [...new Set(s.news.map((n) => n.day))];
   if (!days.length) return <Panel title="Your news"><Empty>No news has been released yet.</Empty></Panel>;
-  return days.map((d) => <section key={d}><h2 className="day">Day {d}{d === s.competition.day && s.competition.status !== 'finished' ? ' (today)' : ''}</h2><div className="cards">{s.news.filter((n) => n.day === d).map((n) => <article key={n.id}><small>{[n.asset, n.assetClass].filter(Boolean).join(' · ') || 'Market'}</small><h3>{n.headline}</h3><p>{n.content}</p></article>)}</div></section>);
+  return days.map((d) => <section key={d}><h2 className="day">Day {d}{d === s.competition.day && s.competition.status !== 'finished' ? ' (today)' : ''}</h2><div className="cards">{s.news.filter((n) => n.day === d).map((n) => <article key={n.id}><small>{[n.asset, n.assetClass].filter(Boolean).join(' · ') || 'Market'}{n.extra && <b className="bonus-tag">Extra</b>}</small><h3>{n.headline}</h3><p>{n.content}</p></article>)}</div></section>);
 }
 
 export function Rivals({ s }) {
@@ -227,6 +231,9 @@ function Ledger({ s }) {
   return <Panel title="Trade history" flush actions={<span>Cash left now: <strong>{inr(left)}</strong></span>}><table className="grid"><thead><tr><th>Day</th><th className="l">Asset</th><th>Side</th><th>Quantity</th><th>Price</th><th>Value</th><th>Realised P&L</th><th>Source</th></tr></thead><tbody>{[...s.trades].reverse().map((t) => <tr key={t.id}><th>Day {t.day}</th><td className="l">{s.assets.find((a) => a.id === t.assetId)?.symbol ?? 'Closed asset'}</td><td><Tag side={t.side}>{SIDE[t.side]}</Tag></td><td>{qty(t.qty)}</td><td>{price(t.price)}</td><td>{inr(t.value)}</td><td className={tone(t.realised)}>{t.realised ? signed(t.realised) : '–'}</td><td title={t.reason ?? ''}>{SOURCE[t.source]}</td></tr>)}</tbody></table></Panel>;
 }
 function Board({ s }) {
-  const full = s.leaderboard.mode === 'full';
-  return <Panel title="Leaderboard" flush><table className="grid"><thead><tr><th>Rank</th><th className="l">Team</th>{full && <><th>Portfolio value</th><th>Last day</th><th>Since start</th></>}</tr></thead><tbody>{s.leaderboard.rows.map((r) => <tr key={r.teamId} className={r.teamId === s.team.id ? 'me' : ''}><th>{r.rank}</th><td className="l">{r.name}{r.teamId === s.team.id && ' (you)'}</td>{full && <><td>{inr(r.equity)}</td><td className={tone(r.dailyReturn)}>{ret(r.dailyReturn)}</td><td className={tone(r.cumReturn)}>{ret(r.cumReturn)}</td></>}</tr>)}</tbody></table></Panel>;
+  const full = s.leaderboard.mode === 'full', rows = s.leaderboard.rows, me = rows.find((r) => r.teamId === s.team.id), over = s.competition.status === 'finished', level = rows.length < 2 || rows.every((r) => r.rank === 1), rest = level ? rows : rows.filter((r) => r.rank > 3);
+  return <Panel title={over ? 'Final standings' : 'Leaderboard'} flush actions={me && !level && <span>Your rank: <strong>{me.rank}</strong> of {rows.length}</span>}>
+    <Podium rows={rows} mine={s.team.id} detail={full ? (r) => <>{inr(r.equity)} <em className={tone(r.cumReturn)}>{ret(r.cumReturn)}</em></> : null} />
+    {rest.length > 0 && <ol className="standings">{rest.map((r) => <li key={r.teamId} value={r.rank} className={r.teamId === s.team.id ? 'me' : ''}><b>{r.rank}</b><strong>{r.name}{r.teamId === s.team.id && <small> Your team</small>}</strong>{full && <><span>{inr(r.equity)}</span><span className={tone(r.cumReturn)}>{ret(r.cumReturn)}</span></>}</li>)}</ol>}
+  </Panel>;
 }
