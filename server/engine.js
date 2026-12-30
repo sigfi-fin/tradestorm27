@@ -14,6 +14,7 @@ export const DEFAULT_CONFIG = {
   days: 7, initialCapital: 100_000_000, plannedTeams: 15, plannedAssets: 12, newsPerDay: 10, newsPerTeam: 4,
   collateralPct: 120, allowShort: true, closeShortsDaily: true, maxAssetPct: 0, maxOrderQty: 0,
   deviationPct: 50, allowNewOrders: false, allowCancel: false, allowReversal: false, // final orders against the frozen initial ones
+  extraAssets: 3, extraCap: 10_000_000, extraCapTotal: false, extraShort: true, // assets added in final editing without an initial order
   marginPolicy: 'auto',            // auto | manual
   unconfirmedPolicy: 'intent',     // none | intent : what executes if a team never confirms final orders
   autoAdvance: true, durations: DEFAULT_DURATIONS,
@@ -23,13 +24,14 @@ export const DEFAULT_CONFIG = {
 export const DEFAULT_CLASSES = [
   ['Indian equities', 0], ['Sovereign debt', 0], ['Investment-grade debt', 0], ['High-yield debt', 0], ['Gold', 1], ['Crude oil', 1], ['Cryptocurrency', 0],
 ];
-const LOCKED_AFTER_START = ['days', 'initialCapital', 'plannedTeams', 'plannedAssets', 'newsPerDay', 'newsPerTeam', 'collateralPct', 'allowShort', 'closeShortsDaily', 'maxAssetPct', 'maxOrderQty', 'deviationPct', 'allowNewOrders', 'allowCancel', 'allowReversal'];
+const LOCKED_AFTER_START = ['days', 'initialCapital', 'plannedTeams', 'plannedAssets', 'newsPerDay', 'newsPerTeam', 'collateralPct', 'allowShort', 'closeShortsDaily', 'maxAssetPct', 'maxOrderQty', 'deviationPct', 'allowNewOrders', 'allowCancel', 'allowReversal', 'extraAssets', 'extraCap', 'extraCapTotal', 'extraShort'];
 const num = (lo, hi, int = true) => (v) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi && (!int || Number.isInteger(v));
 const oneOf = (...xs) => (v) => xs.includes(v);
 const CONFIG_RULES = {
   days: num(1, 30), initialCapital: num(100, 1e12), plannedTeams: num(1, 100), plannedAssets: num(1, 200), newsPerDay: num(1, 100), newsPerTeam: num(0, 100),
   collateralPct: num(100, 1000, false), allowShort: oneOf(true, false), closeShortsDaily: oneOf(true, false), maxAssetPct: num(0, 1000, false), maxOrderQty: num(0, 1e8),
   deviationPct: num(0, 100, false), allowNewOrders: oneOf(true, false), allowCancel: oneOf(true, false), allowReversal: oneOf(true, false),
+  extraAssets: num(0, 200), extraCap: num(100, 1e12), extraCapTotal: oneOf(true, false), extraShort: oneOf(true, false),
   marginPolicy: oneOf('auto', 'manual'), unconfirmedPolicy: oneOf('intent', 'none'), autoAdvance: oneOf(true, false),
   leaderboard: oneOf('hidden', 'ranks', 'full'), winner: oneOf('portfolio_value', 'realised_pnl', 'risk_adjusted'),
   durations: (d) => d && typeof d === 'object' && PHASES.every((p) => num(0, 86400)(d[p.key])) && Object.keys(d).length === PHASES.length,
@@ -196,7 +198,7 @@ export function createEngine(db, { now = Date.now } = {}) {
       const orders = snap ? JSON.parse(snap.orders) : {};
       if (!Object.keys(orders).length) continue;
       const acct = await account(t.id), ev = evaluateOrders(acct, orders, prices, am, c.config);
-      const errors = [...compareOrders(await frozenIntent(t.id, c.day), orders, am, c.config).errors, ...ev.errors];
+      const errors = [...compareOrders(await frozenIntent(t.id, c.day), orders, am, c.config, prices).errors, ...ev.errors];
       if (errors.length) {
         await marginEvent(c, t.id, 'orders_rejected', { errors, orders });
         await audit(c.id, 'system', 'orders_rejected', { team: t.name, errors });
@@ -425,7 +427,7 @@ export function createEngine(db, { now = Date.now } = {}) {
       if (openStage(c) !== stage || c.day !== day) conflict('The order window is closed. Your orders were not changed.');
       const am = await assetMap(c.id);
       if (stage === 'final') {
-        const dev = compareOrders(await frozenIntent(teamId, day), clean, am, c.config);
+        const dev = compareOrders(await frozenIntent(teamId, day), clean, am, c.config, await currentPrices(c));
         if (!dev.ok) throw new HttpError(422, dev.errors[0], { errors: dev.errors, assetErrors: dev.assetErrors });
       }
       const ev = evaluateOrders(await account(teamId), clean, await currentPrices(c), am, c.config);

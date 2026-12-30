@@ -171,19 +171,24 @@ export function quantityLimits(initial, pct) {
   const b = toBps(pct);
   return { min: Math.max(1, Math.ceil((initial * (10000 - b)) / 10000)), max: Math.floor((initial * (10000 + b)) / 10000) };
 }
-/** What a team may do on one side of one asset in final editing: 'limited', 'open', 'reverse', or barred as 'new' or 'reversal'. */
+/** What a team may do on one side of one asset in final editing: 'limited', 'open', 'extra', 'reverse', or barred as 'new' or 'reversal'. */
 export function sideRule(initial = {}, side, rules) {
   if (initial[side]) return 'limited';
   if (SIDES.some((s) => initial[s] && DIRECTION[s] !== DIRECTION[side])) return rules.allowReversal ? 'reverse' : 'reversal';
-  return rules.allowNewOrders ? 'open' : 'new';
+  if (rules.allowNewOrders) return 'open';
+  return rules.extraAssets && !SIDES.some((s) => initial[s]) && (side !== 'short' || rules.extraShort) ? 'extra' : 'new';
 }
 /**
  * Compares final orders with the frozen initial ones. Every asset and side is judged on its own.
- * rules: { deviationPct, allowNewOrders, allowCancel, allowReversal }
+ * rules: { deviationPct, allowNewOrders, allowCancel, allowReversal, extraAssets, extraCap, extraCapTotal, extraShort }
+ * An extra is an asset with no initial order. Their number and value are capped; without prices the value is not judged.
  * rows: one per asset and side: { assetId, side, initial, final, min, max, deviation, status }
  */
-export function compareOrders(initial, final, assets, rules) {
+export function compareOrders(initial, final, assets, rules, prices) {
   const errors = [], assetErrors = {}, rows = [];
+  const worth = (id) => SIDES.reduce((t, s) => t + (final[id]?.[s] ?? 0) * (prices?.[id] ?? 0), 0);
+  const extras = rules.allowNewOrders ? [] : Object.keys(final).filter((id) => !Object.keys(initial[id] ?? {}).length && SIDES.some((s) => final[id][s] && sideRule({}, s, rules) === 'extra'));
+  const extraValue = extras.reduce((t, id) => t + worth(id), 0);
   for (const id of new Set([...Object.keys(initial), ...Object.keys(final)])) {
     const was = initial[id] ?? {}, is = final[id] ?? {}, a = assets[id], S = a?.symbol ?? 'Asset';
     const sum = (o) => SIDES.reduce((t, s) => t + (o[s] ?? 0), 0);
@@ -204,7 +209,13 @@ export function compareOrders(initial, final, assets, rules) {
         else if (f < lim.min || f > lim.max) fail('outside', `${S}: ${side} must be ${range(lim)}, within ${rules.deviationPct}% of your initial ${units(q)}.`);
       } else {
         const rule = sideRule(was, side, rules);
-        if (rule === 'new') fail('new_barred', `${S}: you did not submit an initial ${side}, so you cannot add one now.`);
+        if (rule === 'new') fail('new_barred', `${S}: a ${side} was not in your Order Book, so you cannot add one now.`);
+        else if (rule === 'extra') {
+          row.status = 'extra';
+          if (prices) row.max = Math.floor(rules.extraCap / prices[id]);
+          if (extras.length > rules.extraAssets) fail('new_barred', `You can add up to ${rules.extraAssets} extra asset${rules.extraAssets === 1 ? '' : 's'} that ${rules.extraAssets === 1 ? 'was' : 'were'} not in your Order Book. You have added ${extras.length}.`);
+          else if (rules.extraCapTotal ? extraValue > rules.extraCap : worth(id) > rules.extraCap) fail('outside', rules.extraCapTotal ? `Your extra assets add up to ${rupees(extraValue)}. The limit for all of them together is ${rupees(rules.extraCap)}.` : `${S}: an extra asset can be at most ${rupees(rules.extraCap)}, which is ${units(row.max ?? 0)} units. This order is ${rupees(worth(id))}.`);
+        }
         else if (rule === 'reversal') fail('reversal_barred', `${S}: you cannot reverse direction after the initial orders. Remove the ${side}.`);
         else if (rule === 'reverse') {
           const lim = quantityLimits(sum(was), rules.deviationPct), total = sum(is); Object.assign(row, lim, { status: 'reversal' });
@@ -214,10 +225,10 @@ export function compareOrders(initial, final, assets, rules) {
       rows.push(row);
     }
   }
-  return { ok: !errors.length, errors, assetErrors, rows };
+  return { ok: !errors.length, errors: [...new Set(errors)], assetErrors, rows, extras: extras.length };
 }
 
-/** Organisers' record: intended, confirmed and executed quantity for every team, day, asset and side. */
+/** Organisers' record: Order Book, confirmed and executed quantity for every team, day, asset and side. */
 export function intentTrail(orders, trades, assets, rules) {
   const done = {}, finals = {}, key = (...k) => k.join(':');
   for (const t of trades) if (t.source === 'order') { const k = key(t.day, t.teamId, t.assetId, t.side); done[k] = (done[k] ?? 0) + t.qty; }
@@ -232,9 +243,9 @@ export function intentTrail(orders, trades, assets, rules) {
   });
 }
 export const TRAIL_STATUS = {
-  within: 'Within limit', outside: 'Outside limit', reversed: 'Replaced by reversal', reversal: 'Reversal', cancelled: 'Cancelled', new: 'New order',
+  within: 'Within limit', outside: 'Outside limit', reversed: 'Replaced by reversal', reversal: 'Reversal', cancelled: 'Cancelled', new: 'New order', extra: 'Extra asset',
   cancel_barred: 'Cancelled against the rules', new_barred: 'New order against the rules', reversal_barred: 'Reversed against the rules',
-  pending: 'Not locked yet', unconfirmed: 'Not confirmed, no trade', carried: 'Not confirmed, initial used', no_intent: 'No initial submission', empty_intent: 'Submitted no trades',
+  pending: 'Not locked yet', unconfirmed: 'Not confirmed, no trade', carried: 'Not confirmed, Order Book used', no_intent: 'No Order Book', empty_intent: 'Submitted no trades',
 };
 
 export const MAX_DAILY_MOVE_PCT = 20;
