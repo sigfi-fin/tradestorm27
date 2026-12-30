@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PHASES, PHASE_INDEX, phaseInfo } from '../../shared/phases.js';
 import { SIDES, TRAIL_STATUS, intentTrail, quantityLimits } from '../../shared/calc.js';
 import { api, useLive } from './api.js';
-import { Act, AllocationBars, DayLine, Empty, Form, Modal, Panel, PhaseRail, Spark, Stat, Tabs, Tag, TopBar, classColor, download } from './ui.jsx';
+import { Act, AllocationBars, DayLine, Empty, Form, Modal, Panel, PhaseRail, Podium, Spark, Stat, Tabs, Tag, TopBar, classColor, download } from './ui.jsx';
 import { MARGIN, PositionTable, Rivals } from './Team.jsx';
 import { SIDE, STATUS, dateTime, inr, pct, price, qty, ret, signed, time, tone } from './format.js';
 
@@ -47,7 +47,7 @@ function Console({ id, me, picker, onSignOut, reload }) {
   );
 }
 
-function Control({ s, c, post, setTeam }) {
+function Control({ A, s, c, post, setTeam }) {
   const active = s.teams.filter((t) => t.active), started = c.status !== 'setup', going = c.status === 'running' || c.status === 'paused';
   const at = c.phase ? PHASE_INDEX[c.phase] : -1, last = at === PHASES.length - 1, stage = at >= PHASE_INDEX.INTENT_LOCKED ? 'final' : 'initial';
   const next = last ? (c.day === c.days ? 'Finish competition' : `Start Day ${c.day + 1}`) : PHASES[at + 1]?.action;
@@ -74,7 +74,8 @@ function Control({ s, c, post, setTeam }) {
         </div>
         <ol className="steps">{PHASES.map((p, i) => <li key={p.key} className={i < at ? 'done' : i === at ? 'at' : ''}><b>{p.action}</b><span>{p.sim}</span><span>{c.config.durations[p.key] ? `${c.config.durations[p.key]} s` : c.config.autoAdvance ? 'Passes straight through' : 'No limit'}</span></li>)}</ol>
       </Panel>}
-      {c.status === 'finished' && <Panel title="Final result"><p>The winner is <strong>{s.leaderboard.filter((r) => r.rank === 1).map((r) => r.name).join(' and ')}</strong>. Full results are under Exports.</p></Panel>}
+      {going && <ExtraNews A={A} s={s} c={c} post={post} />}
+      {c.status === 'finished' && <Panel title="Final result"><Podium rows={s.leaderboard} detail={(r) => <>{inr(r.equity)} <em className={tone(r.cumReturn)}>{ret(r.cumReturn)}</em></>} /><p>The winner is <strong>{s.leaderboard.filter((r) => r.rank === 1).map((r) => r.name).join(' and ')}</strong>. Full results are under Exports.</p></Panel>}
       {started && <Leaderboard s={s} c={c} post={post} />}
       <Panel title="Team activity" flush><table className="grid"><thead><tr><th>Team</th><th>Connection</th><th>Order Book</th><th>Final orders</th><th>Last sign-in</th></tr></thead><tbody>{s.teams.map((t) => <tr key={t.id} className={t.active ? '' : 'dim'}><th><button type="button" className="textlink" onClick={() => setTeam(t.id)}>{t.name}</button></th><td><span className={`pill ${t.online ? 'on' : 'off'}`}>{!t.active ? 'Disabled' : t.online ? 'Connected' : 'Offline'}</span></td><td>{t.initial ? `Received ${time(t.initial.at)}` : <span className="muted">Pending</span>}</td><td>{t.final ? `Confirmed ${time(t.final.at)}` : <span className="muted">Pending</span>}</td><td>{dateTime(t.lastLogin)}</td></tr>)}</tbody></table>{!s.teams.length && <Empty>No teams yet. Add them under Teams.</Empty>}</Panel>
     </>
@@ -205,6 +206,20 @@ function useFetch(url, version) {
   useEffect(() => { let on = true; api('GET', url).then((x) => on && set(x)).catch(() => {}); return () => { on = false; }; }, [url, version]);
   return d;
 }
+/** Rewards one team with more of today's cards, picked by the site. Open from the news release until final orders lock. */
+function ExtraNews({ A, s, c, post }) {
+  const n = useFetch(`${A}/news`, s.version), [team, setTeam] = useState(''), [count, setCount] = useState(1), [sent, setSent] = useState('');
+  const at = PHASE_INDEX[c.phase], open = ['running', 'paused'].includes(c.status) && at >= PHASE_INDEX.NEWS_RELEASE && at <= PHASE_INDEX.FINAL_EDIT;
+  if (!n || !open || !c.config.newsPerTeam) return null;
+  const t = s.teams.find((x) => x.id === Number(team)), held = n.allocations.filter((a) => a.day === c.day && a.teamId === t?.id).length, left = t ? n.cards.filter((x) => x.day === c.day).length - held : 0, k = Math.min(count, left), cards = `${k} extra card${k > 1 ? 's' : ''}`;
+  return <Panel title="Extra news for one team" actions={<span className="muted">Until final orders lock on Day {c.day}</span>}>
+    <div className="row"><select aria-label="Team to receive extra news" value={team} onChange={(e) => { setTeam(e.target.value); setCount(1); setSent(''); }}><option value="">Choose a team</option>{s.teams.filter((x) => x.active).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
+      {left > 0 && <><select aria-label="Number of extra cards" value={k} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: left }, (_, i) => <option key={i} value={i + 1}>{i + 1} card{i ? 's' : ''}</option>)}</select>
+        <Act key={`${team}:${k}`} className="primary" confirm={`Send ${cards} to ${t.name}?`} run={async () => { await post('/news/extra', { teamId: t.id, day: c.day, count: k }); setSent(`Sent ${cards} to ${t.name}.`); }}>Send extra news</Act></>}</div>
+    {sent && <p className="up" role="status">{sent}</p>}
+    <p className="muted small">{t ? left > 0 ? `${t.name} has ${held} cards today. ` : `${t.name} already has all of today’s cards. ` : ''}The site picks from today’s cards the team has not seen. Other teams are not told, and later days are not affected.</p>
+  </Panel>;
+}
 function NewsTab({ A, s, c, post }) {
   const n = useFetch(`${A}/news`, s.version), [day, setDay] = useState(Math.max(1, c.day)), [modal, setModal] = useState(null);
   if (!n) return <Empty>Loading news…</Empty>;
@@ -214,12 +229,13 @@ function NewsTab({ A, s, c, post }) {
   return (
     <>
       <div className="filters"><div className="seg">{days.map((d) => <button key={d} type="button" aria-pressed={d === day} onClick={() => setDay(d)}>Day {d}<small> {s.newsCounts[d] ?? 0}</small></button>)}</div><a className="btn" href={`/api${A}/template/news`}>Import template</a><Act run={() => pickFile(SHEETS, (b) => post('/news/import', b))}>Import CSV or Excel</Act></div>
+      {day === c.day && <ExtraNews A={A} s={s} c={c} post={post} />}
       <Panel flush title={`Day ${day} news pool`} actions={<>{rel ? <span className="pill on">Released {time(rel.at)}</span> : <span className="muted">{cards.length} of {c.config.newsPerDay} cards</span>}{!rel && <button type="button" onClick={() => setModal('new')}>Add card</button>}</>}>
         <table className="grid news"><thead><tr><th>#</th><th className="l">News</th><th>Related to</th><th>Teams holding it</th><th>Actions</th></tr></thead><tbody>{cards.map((x) => <tr key={x.id}><th>{no[x.id]}</th><td className="l wrap"><strong>{x.headline}</strong><br /><span className="muted">{x.content}</span></td><td>{[s.assets.find((a) => a.id === x.assetId)?.symbol, s.classes.find((k) => k.id === x.classId)?.name].filter(Boolean).join(', ') || '–'}</td><td>{alloc.filter((a) => a.newsId === x.id).length || '–'}</td><td><div className="row end">{!rel && <><button type="button" onClick={() => setModal(x)}>Edit</button><Act confirm="Delete?" run={() => post(`/news/${x.id}`, undefined, 'DELETE')}>Delete</Act></>}</div></td></tr>)}</tbody></table>{!cards.length && <Empty>No cards for this day yet.</Empty>}
       </Panel>
       <Panel flush title={rel ? 'Who received what' : 'Allocation preview'} actions={!rel && <Act disabled={cards.length < c.config.newsPerTeam || !s.teams.length} run={() => post('/news/allocate', { day })}>{alloc.length ? 'Shuffle again' : 'Generate allocation'}</Act>}>
-        {alloc.length ? <table className="grid"><thead><tr><th>Team</th>{Array.from({ length: c.config.newsPerTeam }, (_, i) => <th key={i}>Card {i + 1}</th>)}</tr></thead><tbody>{s.teams.map((t) => <tr key={t.id}><th>{t.name}</th>{alloc.filter((a) => a.teamId === t.id).map((a) => <td key={a.slot} className="l wrap">{no[a.newsId]}. {cards.find((x) => x.id === a.newsId)?.headline}</td>)}</tr>)}</tbody></table> : <Empty>{cards.length < c.config.newsPerTeam ? `Add at least ${c.config.newsPerTeam} cards first.` : 'Generate it here to check it, or leave it: it is drawn automatically at release.'}</Empty>}
-        <p className="note">{rel ? 'Allocations are final once released.' : 'Teams see nothing until you release the news from Market control. Editing the pool clears the preview.'}</p>
+        {alloc.length ? <table className="grid"><thead><tr><th>Team</th>{Array.from({ length: Math.max(c.config.newsPerTeam, ...alloc.map((a) => a.slot + 1)) }, (_, i) => <th key={i}>{i < c.config.newsPerTeam ? `Card ${i + 1}` : `Extra ${i + 1 - c.config.newsPerTeam}`}</th>)}</tr></thead><tbody>{s.teams.map((t) => <tr key={t.id}><th>{t.name}</th>{alloc.filter((a) => a.teamId === t.id).map((a) => <td key={a.slot} className="l wrap">{no[a.newsId]}. {cards.find((x) => x.id === a.newsId)?.headline}</td>)}</tr>)}</tbody></table> : <Empty>{cards.length < c.config.newsPerTeam ? `Add at least ${c.config.newsPerTeam} cards first.` : 'Generate it here to check it, or leave it: it is drawn automatically at release.'}</Empty>}
+        <p className="note">{rel ? 'These cards are final. You can still add extra cards for one team until final orders lock.' : 'Teams see nothing until you release the news from Market control. Editing the pool clears the preview.'}</p>
       </Panel>
       {modal && <Modal title={modal === 'new' ? `New card for Day ${day}` : 'Edit card'} onClose={() => setModal(null)}><Form submit="Save card" initial={modal === 'new' ? {} : { ...modal, assetId: String(modal.assetId ?? ''), classId: String(modal.classId ?? '') }} fields={fields} onSubmit={(v) => post(modal === 'new' ? '/news' : `/news/${modal.id}`, pack(v), modal === 'new' ? 'POST' : 'PATCH')} onDone={() => setModal(null)} /></Modal>}
     </>

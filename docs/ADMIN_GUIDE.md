@@ -44,12 +44,16 @@ Set these under Settings before the start. They cannot change afterwards.
 
 **Orders and ledger**, then **Order Book vs executed**, compares both for every team and day. The same table is under Exports. Teams cannot see it. A correcting trade booked by an organiser is not bound by these limits.
 
+## Reward a team with extra news
+
+On Market control, **Extra news for one team** is open from the news release until final orders lock. Choose the team and how many cards. The site picks them at random from that day's cards the team has not seen. Only that team sees them, marked Extra, and other teams are not told. The next day's news is dealt as usual. Each release is in the audit log.
+
 ## Watch
 
 - **Live portfolios**: every team's cash, collateral, profit and positions, now or at any day's close.
 - **Exposure**: gross, net, long and short by asset class, with money and percentage. Type 20 in the highlight box to spot teams at or above 20%. Use the last table for bonus points based on each day's close. Shorts have already been closed by then, so to see short exposure look during **Market open**.
 - **Orders and ledger**: Order Books, final orders, trades, margin events and the audit log.
-- **Leaderboard**: hidden from teams until you choose otherwise on Market control.
+- **Leaderboard**: hidden from teams until you choose otherwise on Market control. Teams see a podium for the top three ranks; teams that tie stand together.
 
 ## Fix problems
 
