@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PHASES, PHASE_INDEX, phaseInfo } from '../../shared/phases.js';
 import { SIDES, TRAIL_STATUS, intentTrail, quantityLimits } from '../../shared/calc.js';
-import { api, useLive } from './api.js';
+import { api, useFetch, useLive } from './api.js';
+import Pulse from './Pulse.jsx';
+import Rounds, { CapitalPrompt, NextStep } from './Rounds.jsx';
+import './pulse.css';
 import { Act, AllocationBars, DayLine, Empty, Form, Modal, Panel, PhaseRail, Podium, Spark, Stat, Tabs, Tag, TopBar, classColor, download } from './ui.jsx';
-import { MARGIN, PositionTable, Rivals } from './Team.jsx';
+import { adjustName, MARGIN, PositionTable, Rivals } from './Team.jsx';
 import { SIDE, STATUS, dateTime, inr, pct, price, qty, ret, signed, time, tone } from './format.js';
 
 export default function Admin({ me, onSignOut }) {
@@ -29,8 +32,8 @@ function Console({ id, me, picker, onSignOut, reload }) {
   if (!s) return <><TopBar who={me.name} live={live} onSignOut={onSignOut}>{picker}</TopBar><Empty>{live.error ?? 'Loading the control centre…'}</Empty></>;
   const teams = s.teams.map((t) => ({ ...t, online: live.online ? live.online.includes(t.id) : t.online })), breached = teams.filter((t) => t.portfolio?.breached);
   const ctx = { A, s: { ...s, teams }, c: s.competition, post, live, setCreds, setTeam, reload };
-  const tabs = [['control', 'Market control'], ['monitor', 'Live portfolios', breached.length], ['exposure', 'Exposure'], ['teams', 'Teams'], ['prices', 'Assets and prices'], ['news', 'News'], ['activity', 'Orders and ledger'], ['settings', 'Settings'], ['exports', 'Exports']];
-  const View = { control: Control, monitor: Monitor, exposure: Exposure, teams: TeamsTab, prices: Prices, news: NewsTab, activity: Activity, settings: Settings, exports: Exports }[tab];
+  const tabs = [['control', 'Market control'], ['rounds', 'Rounds'], ['pulse', 'Market Pulse'], ['monitor', 'Live portfolios', breached.length], ['exposure', 'Exposure'], ['teams', 'Teams'], ['prices', 'Assets and prices'], ['news', 'News'], ['activity', 'Orders and ledger'], ['settings', 'Settings'], ['exports', 'Exports']];
+  const View = { control: Control, rounds: Rounds, pulse: Pulse, monitor: Monitor, exposure: Exposure, teams: TeamsTab, prices: Prices, news: NewsTab, activity: Activity, settings: Settings, exports: Exports }[tab];
   return (
     <>
       <TopBar comp={s.competition} live={live} who={me.name} onSignOut={onSignOut}>{picker}</TopBar>
@@ -49,10 +52,8 @@ function Console({ id, me, picker, onSignOut, reload }) {
 
 function Control({ A, s, c, post, setTeam }) {
   const active = s.teams.filter((t) => t.active), started = c.status !== 'setup', going = c.status === 'running' || c.status === 'paused';
-  const at = c.phase ? PHASE_INDEX[c.phase] : -1, last = at === PHASES.length - 1, stage = at >= PHASE_INDEX.INTENT_LOCKED ? 'final' : 'initial';
-  const next = last ? (c.day === c.days ? 'Finish competition' : `Start Day ${c.day + 1}`) : PHASES[at + 1]?.action;
-  const advance = () => post('/advance', { day: c.day, phase: c.phase }), got = (k) => active.filter((t) => t[k]).length;
-  const early = c.phase === 'INITIAL_ORDERS' || c.phase === 'FINAL_EDIT';
+  const at = c.phase ? PHASE_INDEX[c.phase] : -1, stage = at >= PHASE_INDEX.INTENT_LOCKED ? 'final' : 'initial';
+  const got = (k) => active.filter((t) => t[k]).length;
   return (
     <>
       <div className="stats">
@@ -67,13 +68,14 @@ function Control({ A, s, c, post, setTeam }) {
       </Panel>}
       {going && <Panel title="Controls" actions={<span className="muted">{c.config.autoAdvance ? 'Phases change automatically when the timer ends' : 'Phases change only when you press the button'}</span>}>
         <div className="row controls">
-          <Act key={`${c.day}${c.phase}`} className="primary big" run={advance} confirm={early && c.status === 'running' ? `Close this window early? ${next}` : last && c.day === c.days ? 'Finish for good?' : undefined}>{next}</Act>
+          <NextStep A={A} s={s} c={c} post={post} />
           {c.status === 'running' ? <Act className="big" run={() => post('/pause')}>Pause</Act> : <Act className="big go" run={() => post('/resume')}>Resume</Act>}
           <span className="split" />{[[-60, '−1 min'], [-15, '−15 s'], [30, '+30 s'], [60, '+1 min'], [300, '+5 min']].map(([sec, l]) => <Act key={sec} run={() => post('/time', { seconds: sec })}>{l}</Act>)}
           <span className="split" /><Act run={() => post('/config', { config: { autoAdvance: !c.config.autoAdvance } }, 'PATCH')}>{c.config.autoAdvance ? 'Switch to manual' : 'Switch to automatic'}</Act>
         </div>
-        <ol className="steps">{PHASES.map((p, i) => <li key={p.key} className={i < at ? 'done' : i === at ? 'at' : ''}><b>{p.action}</b><span>{p.sim}</span><span>{c.config.durations[p.key] ? `${c.config.durations[p.key]} s` : c.config.autoAdvance ? 'Passes straight through' : 'No limit'}</span></li>)}</ol>
+        <ol className="steps">{PHASES.map((p, i) => <li key={p.key} className={i < at ? 'done' : i === at ? 'at' : ''}><b>{p.action}</b><span>{p.sim}</span><span>{c.config.manualResults && i >= PHASE_INDEX.MARKET_OPEN ? 'Waits for you' : c.config.durations[p.key] ? `${c.config.durations[p.key]} s` : c.config.autoAdvance ? 'Passes straight through' : 'No limit'}</span></li>)}</ol>
       </Panel>}
+      <CapitalPrompt s={s} c={c} post={post} />
       {going && <ExtraNews A={A} s={s} c={c} post={post} />}
       {c.status === 'finished' && <Panel title="Final result"><Podium rows={s.leaderboard} detail={(r) => <>{inr(r.equity)} <em className={tone(r.cumReturn)}>{ret(r.cumReturn)}</em></>} /><p>The winner is <strong>{s.leaderboard.filter((r) => r.rank === 1).map((r) => r.name).join(' and ')}</strong>. Full results are under Exports.</p></Panel>}
       {started && <Leaderboard s={s} c={c} post={post} />}
@@ -201,23 +203,18 @@ function Prices({ A, s, c, post }) {
   );
 }
 
-function useFetch(url, version) {
-  const [d, set] = useState(null);
-  useEffect(() => { let on = true; api('GET', url).then((x) => on && set(x)).catch(() => {}); return () => { on = false; }; }, [url, version]);
-  return d;
-}
-/** Rewards one team with more of today's cards, picked by the site. Open from the news release until final orders lock. */
+/** Rewards teams with more of today's cards, picked by the site: one window, every team, a number for each. */
 function ExtraNews({ A, s, c, post }) {
-  const n = useFetch(`${A}/news`, s.version), [team, setTeam] = useState(''), [count, setCount] = useState(1), [sent, setSent] = useState('');
+  const n = useFetch(`${A}/news`, s.version), [show, setShow] = useState(false), [counts, setCounts] = useState({}), [sent, setSent] = useState('');
   const at = PHASE_INDEX[c.phase], open = ['running', 'paused'].includes(c.status) && at >= PHASE_INDEX.NEWS_RELEASE && at <= PHASE_INDEX.FINAL_EDIT;
   if (!n || !open || !c.config.newsPerTeam) return null;
-  const t = s.teams.find((x) => x.id === Number(team)), held = n.allocations.filter((a) => a.day === c.day && a.teamId === t?.id).length, left = t ? n.cards.filter((x) => x.day === c.day).length - held : 0, k = Math.min(count, left), cards = `${k} extra card${k > 1 ? 's' : ''}`;
-  return <Panel title="Extra news for one team" actions={<span className="muted">Until final orders lock on Day {c.day}</span>}>
-    <div className="row"><select aria-label="Team to receive extra news" value={team} onChange={(e) => { setTeam(e.target.value); setCount(1); setSent(''); }}><option value="">Choose a team</option>{s.teams.filter((x) => x.active).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
-      {left > 0 && <><select aria-label="Number of extra cards" value={k} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: left }, (_, i) => <option key={i} value={i + 1}>{i + 1} card{i ? 's' : ''}</option>)}</select>
-        <Act key={`${team}:${k}`} className="primary" confirm={`Send ${cards} to ${t.name}?`} run={async () => { await post('/news/extra', { teamId: t.id, day: c.day, count: k }); setSent(`Sent ${cards} to ${t.name}.`); }}>Send extra news</Act></>}</div>
-    {sent && <p className="up" role="status">{sent}</p>}
-    <p className="muted small">{t ? left > 0 ? `${t.name} has ${held} cards today. ` : `${t.name} already has all of today’s cards. ` : ''}The site picks from today’s cards the team has not seen. Other teams are not told, and later days are not affected.</p>
+  const pool = n.cards.filter((x) => x.day === c.day).length, rows = s.teams.filter((t) => t.active).map((t) => { const held = n.allocations.filter((a) => a.day === c.day && a.teamId === t.id).length, left = pool - held; return { ...t, held, left, k: Math.min(counts[t.id] ?? 0, left) }; });
+  const picked = rows.filter((r) => r.k > 0), total = picked.reduce((q, r) => q + r.k, 0), words = `${total} card${total > 1 ? 's' : ''} to ${picked.length} team${picked.length > 1 ? 's' : ''}`;
+  return <Panel title="Extra news" actions={<span className="muted">Until final orders lock on Day {c.day}</span>}>
+    <div className="row"><button type="button" className="primary" onClick={() => { setCounts({}); setSent(''); setShow(true); }}>Give extra news</button>{sent && <span className="up" role="status">{sent}</span>}</div>
+    {show && <Modal title={`Extra news for Day ${c.day}`} onClose={() => setShow(false)}><p>Choose how many extra cards each team gets. The site picks them from today’s cards the team has not seen.</p>
+      <div className="scroll"><table className="grid"><thead><tr><th>Team</th><th>Has today</th><th>Extra cards</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id} className={r.k ? 'touched' : ''}><th>{r.name}</th><td>{r.held}</td><td><div className="row end stepper"><button type="button" aria-label={`One less for ${r.name}`} disabled={!r.k} onClick={() => setCounts({ ...counts, [r.id]: r.k - 1 })}>−</button><output aria-label={`Extra cards for ${r.name}`}>{r.k}</output><button type="button" aria-label={`One more for ${r.name}`} disabled={r.k >= r.left} onClick={() => setCounts({ ...counts, [r.id]: r.k + 1 })}>+</button></div></td></tr>)}</tbody></table></div>
+      <div className="row"><Act key={words} className="primary big" disabled={!total} confirm={`Send ${words}? This is final`} run={async () => { await post('/news/extra', { day: c.day, teams: picked.map((r) => ({ teamId: r.id, count: r.k })) }); setSent(`Sent ${words}.`); setShow(false); }}>{total ? `Send ${words}` : 'Choose a number'}</Act></div><p className="muted small">Each team sees only its own cards. Teams without extra cards are not told.</p></Modal>}
   </Panel>;
 }
 function NewsTab({ A, s, c, post }) {
@@ -250,14 +247,17 @@ function Activity({ A, s }) {
   if (!a) return <Empty>Loading…</Empty>;
   const mine = (r) => !team || (r.teamId ?? r.team_id) === Number(team), text = (o) => Object.entries(o).flatMap(([i, q]) => SIDES.filter((x) => q[x]).map((x) => <Tag key={i + x} side={x}>{SIDE[x]} {qty(q[x])} {sym[i]}</Tag>));
   const pairs = a.orders.filter((o) => o.stage === 'initial' && mine(o)).reverse().map((o) => ({ o, f: a.orders.find((x) => x.stage === 'final' && x.day === o.day && x.teamId === o.teamId) }));
-  const trail = intentTrail(a.orders.filter(mine), a.trades, Object.fromEntries(s.assets.map((x) => [x.id, x])), s.competition.config).reverse();
+  const trail = intentTrail(a.orders.filter(mine), a.trades, Object.fromEntries(s.assets.map((x) => [x.id, x])), (d) => a.rules[d]).reverse();
   return (
     <>
-      <div className="filters"><div className="seg">{[['intent', 'Order Books'], ['orders', 'Order Book and final orders'], ['trail', 'Order Book vs executed'], ['trades', 'Executed trades'], ['margin', 'Margin events'], ['audit', 'Audit log']].map(([k, l]) => <button key={k} type="button" aria-pressed={view === k} onClick={() => setView(k)}>{l}</button>)}</div>{view !== 'intent' && view !== 'audit' && <select aria-label="Team" value={team} onChange={(e) => setTeam(e.target.value)}><option value="">All teams</option>{s.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>}</div>
+      <div className="filters"><div className="seg">{[['intent', 'Order Books'], ['orders', 'Order Book and final orders'], ['trail', 'Order Book vs executed'], ['trades', 'Executed trades'], ['settled', 'Settlements'], ['margin', 'Margin events'], ['audit', 'Audit log']].map(([k, l]) => <button key={k} type="button" aria-pressed={view === k} onClick={() => setView(k)}>{l}</button>)}</div>{view !== 'intent' && view !== 'audit' && <select aria-label="Team" value={team} onChange={(e) => setTeam(e.target.value)}><option value="">All teams</option>{s.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>}</div>
       {view === 'intent' && <Rivals s={{ assets: s.assets, disclosures: a.orders.filter((o) => o.stage === 'initial').map((o) => ({ ...o, team: name[o.teamId] })) }} />}
       {view === 'orders' && <Panel flush title="Order Book and final orders"><table className="grid"><thead><tr><th>Day</th><th className="l">Team</th><th className="l">Order Book</th><th className="l">Final orders</th><th className="l">Final source</th><th>Changed</th></tr></thead><tbody>{pairs.map(({ o, f }) => <tr key={`${o.day}${o.teamId}`}><th>Day {o.day}</th><td className="l">{name[o.teamId]}</td><td className="l wrap">{Object.keys(o.orders).length ? text(o.orders) : SOURCE[o.source]}</td><td className="l wrap">{!f ? 'Not locked yet' : Object.keys(f.orders).length ? text(f.orders) : 'No trades'}</td><td className="l">{f ? SOURCE[f.source] : '–'}</td><td>{f ? (JSON.stringify(o.orders) === JSON.stringify(f.orders) ? 'No' : 'Yes') : '–'}</td></tr>)}</tbody></table>{!pairs.length && <Empty>No orders have been locked yet.</Empty>}</Panel>}
       {view === 'trail' && <Panel flush title="Order Book vs executed"><table className="grid"><thead><tr><th>Day</th><th className="l">Team</th><th className="l">Asset</th><th>Side</th><th>Initial</th><th>Allowed</th><th>Confirmed</th><th>Executed</th><th>Change</th><th className="l">Result</th></tr></thead><tbody>{trail.map((r) => <tr key={`${r.day}:${r.teamId}:${r.assetId}:${r.side}`}><th>Day {r.day}</th><td className="l">{name[r.teamId]}</td>{r.side ? <><td className="l">{sym[r.assetId]}</td><td><Tag side={r.side}>{SIDE[r.side]}</Tag></td><td>{qty(r.initial)}</td><td>{r.min == null ? '–' : `${qty(r.min)} to ${qty(r.max)}`}</td><td>{r.final == null ? '–' : r.final || '0'}</td><td>{r.status === 'pending' ? '–' : r.executed || '0'}</td><td>{r.status === 'pending' || r.deviation == null ? '–' : `${r.deviation > 0 ? '+' : r.deviation < 0 ? '−' : ''}${Math.abs(r.deviation).toFixed(1)}%`}</td></> : <td colSpan={7} />}<td className="l">{TRAIL_STATUS[r.status]}</td></tr>)}</tbody></table>{!trail.length && <Empty>No orders have been locked yet.</Empty>}<p className="note">Only organisers see this. Initial quantities are frozen when the initial window closes and can’t be edited by anyone.</p></Panel>}
       {view === 'trades' && <Panel flush title="Executed trades"><table className="grid"><thead><tr><th>Day</th><th className="l">Team</th><th className="l">Asset</th><th>Side</th><th>Quantity</th><th>Price</th><th>Value</th><th>Realised P&L</th><th>Source</th><th>Time</th></tr></thead><tbody>{a.trades.filter(mine).reverse().map((t) => <tr key={t.id}><th>Day {t.day}</th><td className="l">{name[t.teamId]}</td><td className="l">{sym[t.assetId]}</td><td><Tag side={t.side}>{SIDE[t.side]}</Tag></td><td>{qty(t.qty)}</td><td>{price(t.price)}</td><td>{inr(t.value)}</td><td className={tone(t.realised)}>{t.realised ? signed(t.realised) : '–'}</td><td title={t.reason ?? ''}>{{ order: 'Team order', day_end: 'Closed at day end', square_off: 'Square-off', admin: `Correction by ${t.actor}` }[t.source]}</td><td>{time(t.at)}</td></tr>)}</tbody></table>{!a.trades.length && <Empty>No trades yet.</Empty>}</Panel>}
+      {view === 'settled' && <><Panel flush title="Round results"><table className="grid"><thead><tr><th>Round</th><th className="l">Team</th><th>Value before</th><th>Normal P&L</th><th>Privileges</th><th>Additional capital</th><th>Net P&L</th><th>Value after</th></tr></thead><tbody>{a.results.filter(mine).reverse().map((r) => <tr key={`${r.day}:${r.teamId}`}><th>{r.day}</th><td className="l">{name[r.teamId]}</td><td>{inr(r.equityBefore)}</td><td className={tone(r.normal)}>{signed(r.normal)}</td><td>{r.extra ? signed(r.extra) : '–'}</td><td className={tone(r.fundPnl)}>{r.deployed ? signed(r.fundPnl) : '–'}</td><td className={tone(r.net)}>{signed(r.net)}</td><td>{inr(r.equityAfter)}</td></tr>)}</tbody></table>{!a.results.length && <Empty>No round has been settled yet.</Empty>}</Panel>
+        <Panel flush title="Settlement adjustments"><table className="grid"><thead><tr><th>Round</th><th className="l">Team</th><th className="l">Type</th><th className="l">Asset</th><th>P&L it is based on</th><th>Cash change</th><th>Cash after</th></tr></thead><tbody>{a.adjustments.filter(mine).reverse().map((r) => <tr key={r.id}><th>{r.day}</th><td className="l">{name[r.teamId]}</td><td className="l">{adjustName(r)}</td><td className="l">{sym[r.assetId] ?? '–'}</td><td>{signed(r.base)}</td><td className={tone(r.amount)}>{signed(r.amount)}</td><td>{inr(r.cashAfter)}</td></tr>)}</tbody></table>{!a.adjustments.length && <Empty>No adjustments yet.</Empty>}</Panel>
+        <Panel flush title="Additional capital ledger"><table className="grid"><thead><tr><th>Round</th><th className="l">Team</th><th className="l">Asset</th><th>Side</th><th>Quantity</th><th>Entry</th><th>Exit</th><th>P&L</th></tr></thead><tbody>{a.fundTrades.filter(mine).reverse().map((r) => <tr key={r.id}><th>{r.day}</th><td className="l">{name[r.teamId]}</td><td className="l">{sym[r.assetId]}</td><td><Tag side={r.side}>{SIDE[r.side]}</Tag></td><td>{qty(r.qty)}</td><td>{price(r.entry)}</td><td>{price(r.exit)}</td><td className={tone(r.pnl)}>{r.pnl == null ? '–' : signed(r.pnl)}</td></tr>)}</tbody></table>{!a.fundTrades.length && <Empty>No trades with additional capital yet.</Empty>}</Panel></>}
       {view === 'margin' && <Panel flush title="Margin events"><table className="grid"><thead><tr><th>Day</th><th className="l">Team</th><th className="l">Event</th><th className="l">Detail</th><th>Time</th></tr></thead><tbody>{s.marginEvents.filter(mine).map((m) => <tr key={m.id}><th>Day {m.day}</th><td className="l">{name[m.team_id]}</td><td className="l">{MARGIN[m.type]}</td><td className="l wrap">{m.type === 'square_off' ? m.detail.trades.map((t) => `${SIDE[t.side]} ${qty(t.qty)} ${sym[t.assetId]}`).join(', ') : m.type === 'orders_rejected' ? m.detail.errors.join(' ') : `Short by ${inr(-Math.min(m.detail.available, 0))}`}</td><td>{time(m.at)}</td></tr>)}</tbody></table>{!s.marginEvents.length && <Empty>No margin events.</Empty>}</Panel>}
       {view === 'audit' && <Panel flush title="Audit log"><table className="grid"><thead><tr><th>Time</th><th className="l">By</th><th className="l">Action</th><th className="l">Detail</th></tr></thead><tbody>{a.audit.map((x) => <tr key={x.id}><th>{dateTime(x.at)}</th><td className="l">{x.actor}</td><td className="l">{x.type.replaceAll('_', ' ')}</td><td className="l wrap muted">{detail(x.detail)}</td></tr>)}</tbody></table><p className="note">Latest 500 entries; money is in paise. The full log is in the export.</p></Panel>}
     </>
@@ -280,7 +280,7 @@ function Settings({ s, c, post, reload }) {
         <Panel title="Competition" className="form"><label><span>Name</span><input value={v.name} onChange={(e) => set('name', e.target.value)} /></label>{num('initialCapital', 'Starting capital per team (₹)')}{num('days', 'Trading days')}{num('plannedTeams', 'Number of teams planned')}{num('plannedAssets', 'Number of assets planned')}{num('newsPerDay', 'News cards per day')}{num('newsPerTeam', 'News cards per team per day')}</Panel>
         <Panel title="Trading rules" className="form">{num('collateralPct', 'Short-selling collateral (%)', true, 'Of the market value of all open shorts. At least 100.')}{sel('allowShort', 'Short selling', [[true, 'Allowed'], [false, 'Not allowed']], true)}{sel('closeShortsDaily', 'Open shorts at the market close', [[true, 'Close all of them automatically'], [false, 'Carry them to the next day']], true)}{num('maxAssetPct', 'Largest position in one asset (% of portfolio)', true, '0 means no limit.')}{num('maxOrderQty', 'Largest single order (units)', true, '0 means no limit.')}{sel('marginPolicy', 'If a team breaches margin at the close', [['auto', 'Square off automatically'], ['manual', 'Alert organisers to decide']])}{sel('unconfirmedPolicy', 'If a team does not confirm final orders', [['intent', 'Execute its Order Book'], ['none', 'Make no trades that day']])}</Panel>
         <Panel title="Changes between Order Book and final orders" className="form">{num('deviationPct', 'Largest change allowed (%)', true, `0 to 100. An initial order of 1,000 can become ${limit.min.toLocaleString('en-IN')} to ${limit.max.toLocaleString('en-IN')}.`)}{sel('allowNewOrders', 'Assets that were not in the Order Book', [[false, 'Limited, as set below'], [true, 'No limit']], true)}{!v.allowNewOrders && <>{num('extraAssets', 'Extra assets a team can add', true, '0 means none.')}{num('extraCap', 'Largest value of extra assets (₹)')}{sel('extraCapTotal', 'That value applies to', [[false, 'Each extra asset'], [true, 'All extra assets together']], true)}{sel('extraShort', 'Shorting an extra asset', [[true, 'Allowed'], [false, 'Not allowed']], true)}</>}{sel('allowCancel', 'Cancelling an initial order', [[false, 'Not allowed'], [true, 'Allowed']], true)}{sel('allowReversal', 'Reversing direction', [[false, 'Not allowed'], [true, 'Allowed']], true, 'For example, from buying to selling. The limit above still applies to the quantity.')}</Panel>
-        <Panel title="Visibility and winner" className="form">{sel('leaderboard', 'Teams see on the leaderboard', [['hidden', 'Nothing'], ['ranks', 'Ranks only'], ['full', 'Ranks and values']])}{sel('winner', 'Winning criterion', Object.entries(WINNER))}{sel('autoAdvance', 'Phase changes', [[true, 'Automatic, when the timer ends'], [false, 'Manual, by an organiser']])}</Panel>
+        <Panel title="Visibility and winner" className="form">{sel('leaderboard', 'Teams see on the leaderboard', [['hidden', 'Nothing'], ['ranks', 'Ranks only'], ['full', 'Ranks and values']])}{sel('winner', 'Winning criterion', Object.entries(WINNER))}{sel('manualResults', 'Settling a round and showing its results', [[true, 'When an organiser confirms'], [false, 'Automatic, with the timer']], true)}{sel('autoAdvance', 'Phase changes', [[true, 'Automatic, when the timer ends'], [false, 'Manual, by an organiser']])}</Panel>
         <Panel title="Real-time length of each phase (seconds)" className="form">{PHASES.map((p) => <label key={p.key} className="line"><span>{p.label}<small> {p.sim}</small></span><input type="number" min="0" value={v.durations[p.key]} onChange={(e) => set('durations', { ...v.durations, [p.key]: e.target.value === '' ? '' : Number(e.target.value) })} /></label>)}<small>{(perDay / 60).toFixed(1)} minutes per day, {Math.round((perDay * v.days) / 60)} minutes for {v.days} days. Zero passes straight through in automatic mode and waits for you in manual mode.</small></Panel>
       </div>
       <div className="row"><Act className="primary big" run={save}>Save settings</Act>{saved && <span className="up">Saved</span>}{c.mode === 'sandbox' && c.status !== 'setup' && <Act confirm="Erase all sandbox results?" run={() => post('/reset')}>Reset this sandbox</Act>}</div>
@@ -288,7 +288,7 @@ function Settings({ s, c, post, reload }) {
     </>
   );
 }
-const DATA = ['Teams', 'Assets', 'Price matrix', 'News', 'News allocations', 'Order Book', 'Final orders', 'Order changes', 'Order Book vs executed', 'Executed trades', 'Daily holdings', 'Class allocations', 'Daily portfolios', 'Rankings', 'Margin events', 'Admin log'];
+const DATA = ['Teams', 'Assets', 'Price matrix', 'News', 'News allocations', 'Order Book', 'Final orders', 'Order changes', 'Order Book vs executed', 'Executed trades', 'Round results', 'Settlement adjustments', 'Extra Capital ledger', 'Daily holdings', 'Class allocations', 'Daily portfolios', 'Rankings', 'Margin events', 'Admin log'];
 function Exports({ A }) {
   return <><Panel title="Everything in one Excel workbook"><p>One sheet per dataset, ready for judging and bonus-point checks.</p><a className="btn primary" href={`/api${A}/export`}>Download Excel workbook</a></Panel><Panel title="Single datasets as CSV"><div className="row">{DATA.map((d) => <a key={d} className="btn" href={`/api${A}/export?sheet=${encodeURIComponent(d)}`}>{d}</a>)}</div></Panel><Panel title="Full backup"><p>A complete copy of every competition, for recovery. It contains future prices and scrambled passwords, so keep it private. Take one before the event and after each trading day.</p><a className="btn" href="/api/admin/backup">Download backup</a></Panel></>;
 }

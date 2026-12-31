@@ -3,6 +3,8 @@
 import crypto from 'node:crypto';
 import { PHASES, PHASE_INDEX, DEFAULT_DURATIONS } from '../shared/phases.js';
 import { normaliseOrders, evaluateOrders, applyTrade, valuePortfolio, isBreached, squareOff, coverAllShorts, priceLimitErrors, compareOrders, exposures, cloneAccount, SIDES } from '../shared/calc.js';
+import { checkSpecial, evaluateFund, patchRound, roundOf, rulesOn, settleRound, FINALE_SWITCH } from './rounds.js';
+import { analyse, commentaryLines } from './pulse.js';
 
 export class HttpError extends Error {
   constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
@@ -17,6 +19,7 @@ export const DEFAULT_CONFIG = {
   extraAssets: 3, extraCap: 10_000_000, extraCapTotal: false, extraShort: true, // assets added in final editing without an initial order
   marginPolicy: 'auto',            // auto | manual
   unconfirmedPolicy: 'intent',     // none | intent : what executes if a team never confirms final orders
+  manualResults: true,             // organisers confirm each settlement and release its results; the clock waits for both
   autoAdvance: true, durations: DEFAULT_DURATIONS,
   leaderboard: 'hidden',           // hidden | ranks | full
   winner: 'portfolio_value',       // portfolio_value | realised_pnl | risk_adjusted
@@ -24,7 +27,7 @@ export const DEFAULT_CONFIG = {
 export const DEFAULT_CLASSES = [
   ['Indian equities', 0], ['Sovereign debt', 0], ['Investment-grade debt', 0], ['High-yield debt', 0], ['Gold', 1], ['Crude oil', 1], ['Cryptocurrency', 0],
 ];
-const LOCKED_AFTER_START = ['days', 'initialCapital', 'plannedTeams', 'plannedAssets', 'newsPerDay', 'newsPerTeam', 'collateralPct', 'allowShort', 'closeShortsDaily', 'maxAssetPct', 'maxOrderQty', 'deviationPct', 'allowNewOrders', 'allowCancel', 'allowReversal', 'extraAssets', 'extraCap', 'extraCapTotal', 'extraShort'];
+const LOCKED_AFTER_START = ['days', 'initialCapital', 'plannedTeams', 'plannedAssets', 'newsPerDay', 'newsPerTeam', 'collateralPct', 'allowShort', 'closeShortsDaily', 'maxAssetPct', 'maxOrderQty', 'deviationPct', 'allowNewOrders', 'allowCancel', 'allowReversal', 'extraAssets', 'extraCap', 'extraCapTotal', 'extraShort', 'manualResults'];
 const num = (lo, hi, int = true) => (v) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi && (!int || Number.isInteger(v));
 const oneOf = (...xs) => (v) => xs.includes(v);
 const CONFIG_RULES = {
@@ -32,7 +35,7 @@ const CONFIG_RULES = {
   collateralPct: num(100, 1000, false), allowShort: oneOf(true, false), closeShortsDaily: oneOf(true, false), maxAssetPct: num(0, 1000, false), maxOrderQty: num(0, 1e8),
   deviationPct: num(0, 100, false), allowNewOrders: oneOf(true, false), allowCancel: oneOf(true, false), allowReversal: oneOf(true, false),
   extraAssets: num(0, 200), extraCap: num(100, 1e12), extraCapTotal: oneOf(true, false), extraShort: oneOf(true, false),
-  marginPolicy: oneOf('auto', 'manual'), unconfirmedPolicy: oneOf('intent', 'none'), autoAdvance: oneOf(true, false),
+  marginPolicy: oneOf('auto', 'manual'), unconfirmedPolicy: oneOf('intent', 'none'), autoAdvance: oneOf(true, false), manualResults: oneOf(true, false),
   leaderboard: oneOf('hidden', 'ranks', 'full'), winner: oneOf('portfolio_value', 'realised_pnl', 'risk_adjusted'),
   durations: (d) => d && typeof d === 'object' && PHASES.every((p) => num(0, 86400)(d[p.key])) && Object.keys(d).length === PHASES.length,
 };
@@ -70,6 +73,12 @@ export function createEngine(db, { now = Date.now } = {}) {
     if (compId) await db.run('UPDATE competitions SET version = version + 1 WHERE id = ?', compId);
   }
 
+  /** For the record only: organisers' screens refresh, teams' do not. */
+  async function note(compId, actor, type, detail = {}) {
+    await db.run('INSERT INTO audit(comp_id,at,actor,type,detail) VALUES(?,?,?,?,?)', compId, now(), actor, type, JSON.stringify(detail));
+    await db.run('UPDATE competitions SET admin_version = admin_version + 1 WHERE id = ?', compId);
+  }
+
   async function comp(id) {
     const c = await db.get(`SELECT * FROM competitions WHERE id = ? ${db.writing() ? 'FOR UPDATE' : ''}`, id); // one writer at a time per competition
     if (!c) throw new HttpError(404, 'Competition not found.');
@@ -86,22 +95,22 @@ export function createEngine(db, { now = Date.now } = {}) {
   const currentPrices = async (c) => await pricesOn(c.id, c.closed_day);
 
   async function account(teamId) {
-    const t = await db.get('SELECT cash, realised FROM teams WHERE id = ?', teamId);
+    const t = await db.get('SELECT cash, realised, dues FROM teams WHERE id = ?', teamId);
     const positions = {};
     for (const p of (await db.all('SELECT * FROM positions WHERE team_id = ?', teamId)))
       positions[p.asset_id] = { long: p.long_qty, longCost: p.long_cost, short: p.short_qty, shortProceeds: p.short_proceeds };
-    return { cash: t.cash, realised: t.realised, positions };
+    return { cash: t.cash, realised: t.realised, dues: t.dues, positions };
   }
   /** Every team's account in two queries. */
   async function accounts(compId) {
     const out = {};
-    for (const t of await teams(compId)) out[t.id] = { cash: t.cash, realised: t.realised, positions: {} };
+    for (const t of await teams(compId)) out[t.id] = { cash: t.cash, realised: t.realised, dues: t.dues, positions: {} };
     for (const p of await db.all('SELECT p.* FROM positions p JOIN teams t ON t.id = p.team_id WHERE t.comp_id = ?', compId))
       out[p.team_id].positions[p.asset_id] = { long: p.long_qty, longCost: p.long_cost, short: p.short_qty, shortProceeds: p.short_proceeds };
     return out;
   }
   async function saveAccount(teamId, a) {
-    await db.run('UPDATE teams SET cash = ?, realised = ? WHERE id = ?', a.cash, a.realised, teamId);
+    await db.run('UPDATE teams SET cash = ?, realised = ?, dues = ? WHERE id = ?', a.cash, a.realised, a.dues ?? 0, teamId);
     for (const [id, p] of Object.entries(a.positions)) {
       if (!p.long && !p.short) await db.run('DELETE FROM positions WHERE team_id = ? AND asset_id = ?', teamId, Number(id));
       else (await db.run(`INSERT INTO positions VALUES(?,?,?,?,?,?) ON CONFLICT(team_id, asset_id) DO UPDATE SET
@@ -162,10 +171,10 @@ export function createEngine(db, { now = Date.now } = {}) {
   }
 
   // ---------- readiness ----------
-  async function pricesOutsideLimit(c, assetId) {
+  async function pricesOutsideLimit(c, assetId, onlyDays) {
     const by = {};
     for (const r of await db.all('SELECT a.id, a.symbol, p.day, p.price FROM prices p JOIN assets a ON a.id = p.asset_id WHERE a.comp_id = ? ORDER BY a.id, p.day', c.id)) if (!assetId || r.id === assetId) (by[r.id] ??= { symbol: r.symbol, prices: {} }).prices[r.day] = r.price;
-    return Object.values(by).flatMap((a) => priceLimitErrors(a.symbol, a.prices, c.config.days));
+    return Object.values(by).flatMap((a) => priceLimitErrors(a.symbol, a.prices, c.config.days, onlyDays));
   }
   async function preflight(c) {
     const issues = [], as = (await assets(c.id)).filter((a) => a.active), ts = (await teams(c.id)).filter((t) => t.active);
@@ -195,14 +204,14 @@ export function createEngine(db, { now = Date.now } = {}) {
   // ---------- phase effects ----------
   async function snapshotOrders(c, stage) {
     for (const t of await teams(c.id)) {
-      const sub = await db.get('SELECT orders FROM submissions WHERE team_id = ? AND day = ? AND stage = ? ORDER BY id DESC LIMIT 1', t.id, c.day, stage);
+      const sub = await db.get('SELECT orders, special FROM submissions WHERE team_id = ? AND day = ? AND stage = ? ORDER BY id DESC LIMIT 1', t.id, c.day, stage);
       let orders = sub?.orders, source = 'submitted';
       if (!sub && stage === 'final' && c.config.unconfirmedPolicy === 'intent') {
         const i = await db.get(`SELECT orders, source FROM order_snapshots WHERE team_id = ? AND day = ? AND stage = 'initial'`, t.id, c.day);
         if (i && i.source === 'submitted') { orders = i.orders; source = 'carried_from_intent'; }
       }
       if (!orders) { orders = '{}'; source = 'none'; }
-      await db.run('INSERT INTO order_snapshots VALUES(?,?,?,?,?,?,?)', c.id, t.id, c.day, stage, orders, source, now());
+      await db.run('INSERT INTO order_snapshots(comp_id,team_id,day,stage,orders,source,at,special) VALUES(?,?,?,?,?,?,?,?)', c.id, t.id, c.day, stage, orders, source, now(), sub?.special ?? '{}');
     }
   }
   /** The team's intentions exactly as frozen when the initial window closed. */
@@ -213,13 +222,18 @@ export function createEngine(db, { now = Date.now } = {}) {
   async function executeDay(c) {
     // Primary key on (competition, day) makes a second execution impossible.
     await db.run('INSERT INTO executions VALUES(?,?,?)', c.id, c.day, now());
-    const prices = await currentPrices(c), am = await assetMap(c.id);
+    const prices = await currentPrices(c), am = await assetMap(c.id), rules = rulesOn(c.config, c.day, c.unlocked_day), round = roundOf(c.config, c.day);
     for (const t of await teams(c.id)) {
-      const snap = await db.get(`SELECT orders FROM order_snapshots WHERE team_id = ? AND day = ? AND stage = 'final'`, t.id, c.day);
-      const orders = snap ? JSON.parse(snap.orders) : {};
+      const snap = await db.get(`SELECT orders, special FROM order_snapshots WHERE team_id = ? AND day = ? AND stage = 'final'`, t.id, c.day);
+      const orders = snap ? JSON.parse(snap.orders) : {}, fund = snap ? JSON.parse(snap.special).fund ?? {} : {};
+      if (Object.keys(fund).length) {
+        const g = await grantOf(t.id, c.day), ev = g?.active && round.mechanic === 'capital' ? evaluateFund(round, g, fund, prices, am, c.config) : { errors: ['The additional capital was withdrawn.'] };
+        if (ev.errors.length) { await marginEvent(c, t.id, 'orders_rejected', { errors: ev.errors, orders: fund }); await audit(c.id, 'system', 'orders_rejected', { team: t.name, errors: ev.errors }); }
+        else for (const x of ev.trades) await db.run('INSERT INTO capital_trades(comp_id,team_id,day,asset_id,side,qty,entry,at) VALUES(?,?,?,?,?,?,?,?)', c.id, t.id, c.day, x.assetId, x.side, x.qty, x.price, now());
+      }
       if (!Object.keys(orders).length) continue;
-      const acct = await account(t.id), ev = evaluateOrders(acct, orders, prices, am, c.config);
-      const errors = [...compareOrders(await frozenIntent(t.id, c.day), orders, am, c.config, prices).errors, ...ev.errors];
+      const acct = await account(t.id), ev = evaluateOrders(acct, orders, prices, am, rules);
+      const errors = [...compareOrders(await frozenIntent(t.id, c.day), orders, am, rules, prices).errors, ...ev.errors];
       if (errors.length) {
         await marginEvent(c, t.id, 'orders_rejected', { errors, orders });
         await audit(c.id, 'system', 'orders_rejected', { team: t.name, errors });
@@ -237,22 +251,168 @@ export function createEngine(db, { now = Date.now } = {}) {
     if (isBreached(after)) await marginEvent(c, t.id, 'insolvent', brief(after));
     return trades;
   }
+  const grantOf = async (teamId, day) => { const g = await db.get('SELECT amount, active FROM capital_grants WHERE team_id = ? AND day = ?', teamId, day); return g && { amount: g.amount, active: !!g.active }; };
+  /**
+   * Works out the whole settlement of the current round without writing anything. The organisers' preview shows
+   * exactly this, and closeDay() then books exactly this.
+   */
+  async function planClose(c) {
+    const missing = (await assets(c.id)).length - Object.keys(await pricesOn(c.id, c.day)).length;
+    if (missing) bad(`${missing} asset${missing > 1 ? 's have' : ' has'} no closing price for Day ${c.day}.`);
+    const outside = await pricesOutsideLimit(c, undefined, [c.day]);
+    if (outside.length) bad(outside[0], { errors: outside });
+    const before = await pricesOn(c.id, c.day - 1), after = await pricesOn(c.id, c.day), round = roundOf(c.config, c.day), acc = await accounts(c.id), last = c.day === c.config.days, funds = {};
+    for (const x of await db.all('SELECT team_id, asset_id AS "assetId", side, qty, entry FROM capital_trades WHERE comp_id = ? AND day = ? ORDER BY id', c.id, c.day)) (funds[x.team_id] ??= []).push({ assetId: x.assetId, side: x.side, qty: x.qty, entry: x.entry });
+    const specials = Object.fromEntries((await db.all(`SELECT team_id, special FROM order_snapshots WHERE comp_id = ? AND day = ? AND stage = 'final'`, c.id, c.day)).map((r) => [r.team_id, JSON.parse(r.special)]));
+    const list = (await teams(c.id)).map((t) => {
+      const acct = acc[t.id], r = settleRound({ round, positions: acct.positions, before, after, picks: specials[t.id]?.picks ?? [], fundTrades: funds[t.id] ?? [] });
+      const owed = t.dues + r.owed, due = last ? owed : 0; // taken from cash once, after the final round
+      const equityBefore = valuePortfolio(acct, before, c.config.collateralPct).equity;
+      return { t, acct, r, due, equityBefore, equityAfter: equityBefore + r.net };
+    });
+    return { list, before, after, round, last, fingerprint: crypto.createHash('sha256').update(JSON.stringify(after)).digest('hex').slice(0, 16) };
+  }
   async function closeDay(c) {
+    const plan = await planClose(c), prices = plan.after, mark = async (table, teamId) => (await db.get(`SELECT COALESCE(MAX(id), 0) AS id FROM ${table} WHERE team_id = ?`, teamId)).id;
     await db.run('UPDATE competitions SET closed_day = ? WHERE id = ?', c.day, c.id);
     c.closed_day = c.day;
-    const prices = await currentPrices(c);
-    for (const t of await teams(c.id)) {
+    for (const { t, r, due, equityBefore, equityAfter } of plan.list) {
       const acct = await account(t.id);
+      // What the team may keep seeing until the results are released.
+      const pre = { account: cloneAccount(acct), trades: await mark('trades', t.id), events: await mark('margin_events', t.id) };
+      await db.run('INSERT INTO round_results VALUES(?,?,?,?,?,?)', c.id, t.id, c.day, JSON.stringify({ rows: r.rows, normal: r.normal, extra: r.extra, net: r.net, fund: r.fund, fundPnl: r.fundPnl, deployed: r.deployed, due, equityBefore, equityAfter }), JSON.stringify(pre), now());
       if (c.config.closeShortsDaily) {
         const { trades } = coverAllShorts(acct, prices);
         if (trades.length) await book(c, t.id, acct, trades, 'day_end', 'Shorts close at the end of each day', 'system');
       }
-      const v = valuePortfolio(acct, prices, c.config.collateralPct);
-      if (!isBreached(v)) continue;
-      await marginEvent(c, t.id, 'breach', { policy: c.config.marginPolicy, ...brief(v) });
-      if (c.config.marginPolicy === 'auto') await doSquareOff(c, t, prices, 'Margin breach at market close', 'system');
+      // Cash already below zero was carried in from a multiplied loss; the team deals with that itself.
+      const carried = pre.account.cash < 0, v = valuePortfolio(acct, prices, c.config.collateralPct);
+      if (isBreached(v) && !carried) {
+        await marginEvent(c, t.id, 'breach', { policy: c.config.marginPolicy, ...brief(v) });
+        if (c.config.marginPolicy === 'auto') await doSquareOff(c, t, prices, 'Margin breach at market close', 'system');
+      }
+      if (!r.adjustments.length && !due) continue;
+      // Privileges come after the margin check, so neither a multiplied nor a recorded loss ever sells a holding.
+      const own = await account(t.id);
+      const adjust = async (kind, assetId, base, amount) => {
+        own.cash += amount; own.realised += amount;
+        await db.run('INSERT INTO adjustments(comp_id,team_id,day,kind,asset_id,base,amount,cash_after,at) VALUES(?,?,?,?,?,?,?,?,?)', c.id, t.id, c.day, kind, assetId, base, amount, own.cash, now());
+      };
+      for (const a of r.adjustments) await adjust(a.kind, a.assetId, a.base, a.amount);
+      for (const f of r.fund) await db.run('UPDATE capital_trades SET exit = ?, pnl = ? WHERE team_id = ? AND day = ? AND asset_id = ?', f.exit, f.pnl, t.id, c.day, f.assetId);
+      own.dues = (own.dues ?? 0) + r.owed;
+      if (due) { own.dues = 0; await adjust('capital_loss', null, -due, -due); }
+      await saveAccount(t.id, own);
+      if (own.cash < 0) await marginEvent(c, t.id, 'cash_below_zero', { available: valuePortfolio(own, prices, c.config.collateralPct).available });
     }
     await saveSnapshots(c);
+    await audit(c.id, 'system', 'settlement_calculated', { day: c.day, teams: plan.list.map((x) => ({ team: x.t.name, normal: x.r.normal, adjustments: x.r.extra, net: x.r.net, recordedLoss: x.r.owed, deducted: x.due })) });
+    await writeCommentary(c, c.day);
+    if (!c.config.manualResults) await db.run('UPDATE competitions SET released_day = ? WHERE id = ?', c.day, c.id);
+  }
+  async function previewSettlement(id) {
+    return db.snapshot(async () => {
+      const c = await comp(id);
+      if (c.phase !== 'MARKET_OPEN') conflict('There is no round waiting to be settled.');
+      const p = await planClose(c), am = await assetMap(id), rows = p.list.map((x) => ({ teamId: x.t.id, name: x.t.name, before: x.equityBefore, normal: x.r.normal, extra: x.r.extra, net: x.r.net, recorded: x.r.owed, due: x.due, after: x.equityAfter,
+        adjustments: x.r.adjustments.map((a) => ({ ...a, symbol: am[a.assetId]?.symbol ?? null })) })).sort((a, b) => b.after - a.after);
+      rows.forEach((r, i) => { r.rank = i && rows[i - 1].after === r.after ? rows[i - 1].rank : i + 1; });
+      return { day: c.day, theme: p.round.theme, fingerprint: p.fingerprint, rows, prices: Object.values(am).map((a) => ({ symbol: a.symbol, name: a.name, before: p.before[a.id], after: p.after[a.id] })) };
+    });
+  }
+  /** The organisers' confirmation. A second click finds the round already settled and is refused. */
+  async function settleDay(id, { day, fingerprint }, actor) {
+    return db.tx(async () => {
+      const c = await comp(id);
+      if (c.day !== day || c.phase !== 'MARKET_OPEN') conflict('This round has already been settled.');
+      if (!['running', 'paused'].includes(c.status)) conflict('The competition is not running.');
+      if (fingerprint !== (await planClose(c)).fingerprint) conflict('Prices changed after this preview. Open the preview again.');
+      await audit(id, actor, 'settlement_confirmed', { day });
+      await step(c, actor);
+    });
+  }
+  async function releaseResults(id, { day }, actor) {
+    return db.tx(async () => {
+      const c = await comp(id);
+      if (c.closed_day !== day || c.released_day >= day) conflict(c.released_day >= day ? 'These results are already released.' : 'Settle the round first.');
+      await db.run('UPDATE competitions SET released_day = ? WHERE id = ?', day, id);
+      await audit(id, actor, 'results_released', { day });
+    });
+  }
+  async function lockRound(id, { day }, actor) {
+    return db.tx(async () => {
+      const c = await comp(id);
+      if (c.closed_day !== day || c.released_day < day) conflict('Settle the round and release its results first.');
+      if (c.locked_day >= day) conflict('This round is already locked.');
+      await db.run('UPDATE competitions SET locked_day = ? WHERE id = ?', day, id);
+      await audit(id, actor, 'round_locked', { day });
+    });
+  }
+
+  // ---------- special rounds ----------
+  /** A round's mechanic is settled once teams can start planning for it; its name can change at any time. */
+  const roundBegun = (c, day) => c.status === 'finished' || day < c.day || (day === c.day && PHASE_INDEX[c.phase] >= PHASE_INDEX.INITIAL_ORDERS);
+  const dayIn = (c, day) => { if (!Number.isInteger(day) || day < 1 || day > c.config.days) bad('Unknown round.'); return day; };
+  async function setRound(id, day, patch, actor) {
+    return db.tx(async () => {
+      const c = await comp(id); dayIn(c, day);
+      const next = patchRound(c.config, day, patch); if (typeof next === 'string') bad(next);
+      const was = roundOf(c.config, day), { theme: a, ...x } = was, { theme: b, ...y } = next;
+      if (roundBegun(c, day) && Object.keys({ ...x, ...y }).some((k) => x[k] !== y[k])) conflict('This round has begun, so only its theme can change.');
+      const { rounds = {}, ...cfg } = c.config;
+      await db.run('UPDATE competitions SET config = ? WHERE id = ?', JSON.stringify({ ...cfg, rounds: { ...rounds, [day]: next } }), id);
+      await audit(id, actor, 'round_configured', { day, from: was, to: next });
+    });
+  }
+  async function setGrants(id, { day, grants }, actor) {
+    if (!Array.isArray(grants) || grants.length > 200) bad('Choose at least one team.');
+    return db.tx(async () => {
+      const c = await comp(id); dayIn(c, day);
+      if (roundOf(c.config, day).mechanic !== 'capital') conflict('This round has no additional capital.');
+      if (roundBegun(c, day)) conflict('This round has begun, so allocations are final.');
+      for (const g of grants) {
+        const t = await teamIn(c, Number.isInteger(g.teamId) ? g.teamId : 0);
+        if (g.amount === null) { await db.run('DELETE FROM capital_grants WHERE team_id = ? AND day = ?', t.id, day); await note(id, actor, 'capital_removed', { day, team: t.name }); continue; }
+        if (!Number.isSafeInteger(g.amount) || g.amount < 100 || g.amount > 1e12) bad(`${t.name}: enter an amount in rupees.`);
+        await db.run('INSERT INTO capital_grants VALUES(?,?,?,?,?) ON CONFLICT(team_id, day) DO UPDATE SET amount = excluded.amount, active = excluded.active', id, t.id, day, g.amount, g.active === false ? 0 : 1);
+        await note(id, actor, 'capital_allocated', { day, team: t.name, amount: g.amount, active: g.active !== false });
+      }
+      if (day === c.day) await db.run('UPDATE competitions SET version = version + 1 WHERE id = ?', id);
+    });
+  }
+  /** Lifts the change limit for all teams, between the initial orders closing and the final orders locking. */
+  async function setUnlocked(id, { day, on }, actor) {
+    return db.tx(async () => {
+      const c = await comp(id), at = PHASE_INDEX[c.phase];
+      if (roundOf(c.config, dayIn(c, day)).mechanic !== 'finale') conflict('This round has no such switch.');
+      if (!['running', 'paused'].includes(c.status) || c.day !== day || at < PHASE_INDEX.INTENT_LOCKED) conflict('This opens once the round’s initial orders have closed.');
+      if (at > PHASE_INDEX.FINAL_EDIT) conflict('Final orders are locked for this round.');
+      if (!on && at === PHASE_INDEX.FINAL_EDIT) conflict('Teams are already changing their orders under this rule, so it stays on for this round.');
+      if ((c.unlocked_day === day) === !!on) return;
+      await db.run('UPDATE competitions SET unlocked_day = ? WHERE id = ?', on ? day : 0, id);
+      await audit(id, actor, on ? 'change_limit_removed' : 'change_limit_restored', { day, rule: FINALE_SWITCH.title });
+    });
+  }
+
+  // ---------- round analytics ----------
+  /** Everything Market Pulse knows about one settled round, from stored prices, orders and settlement records only. */
+  async function roundData(c, day) {
+    if (day < 1 || day > c.closed_day) conflict('That round has not been settled yet.');
+    const hist = {}; for (const p of await db.all('SELECT p.asset_id, p.day, p.price FROM prices p JOIN assets a ON a.id = p.asset_id WHERE a.comp_id = ? AND p.day <= ? ORDER BY p.day', c.id, day)) (hist[p.asset_id] ??= []).push(p.price);
+    const rows = (sql) => db.all(sql, c.id, day), snaps = await db.all('SELECT team_id AS "teamId", day, data, rank FROM snapshots WHERE comp_id = ? AND day IN (?, ?)', c.id, day, day - 1);
+    return analyse({
+      day, days: c.config.days, round: roundOf(c.config, day), unlocked: c.unlocked_day === day, assets: (await assets(c.id)).filter((a) => hist[a.id]?.length === day + 1).map((a) => ({ id: a.id, symbol: a.symbol, name: a.name, history: hist[a.id] })),
+      teams: (await teams(c.id)).filter((t) => t.active).map((t) => ({ id: t.id, name: t.name })),
+      results: Object.fromEntries((await rows('SELECT team_id, data FROM round_results WHERE comp_id = ? AND day = ?')).map((r) => [r.team_id, JSON.parse(r.data)])),
+      now: Object.fromEntries(snaps.filter((s) => s.day === day).map((s) => [s.teamId, { ...JSON.parse(s.data), rank: s.rank }])), prev: Object.fromEntries(snaps.filter((s) => s.day === day - 1).map((s) => [s.teamId, { ...JSON.parse(s.data), rank: s.rank }])),
+      orders: (await rows('SELECT team_id AS "teamId", stage, orders FROM order_snapshots WHERE comp_id = ? AND day = ?')).map((o) => ({ ...o, orders: JSON.parse(o.orders) })),
+      grants: await rows('SELECT team_id AS "teamId", amount FROM capital_grants WHERE comp_id = ? AND day = ? AND active = 1'),
+    });
+  }
+  async function writeCommentary(c, day) {
+    const old = (await db.all('SELECT text FROM commentary WHERE comp_id = ? AND day = ?', c.id, day)).map((x) => x.text), lines = commentaryLines(await roundData(c, day), crypto.randomInt(1000), old);
+    await db.run('DELETE FROM commentary WHERE comp_id = ? AND day = ?', c.id, day);
+    for (const l of lines) await db.run('INSERT INTO commentary(comp_id,day,text) VALUES(?,?,?)', c.id, day, l);
   }
   async function saveSnapshots(c) {
     const prices = await currentPrices(c), am = await assetMap(c.id), cl = await classes(c.id), day = c.closed_day, acc = await accounts(c.id);
@@ -286,8 +446,10 @@ export function createEngine(db, { now = Date.now } = {}) {
   }
 
   // ---------- state machine ----------
+  /** With results in the organisers' hands, the clock never passes these phases by itself. */
+  const held = (c, phase = c.phase) => c.config.manualResults && (phase === 'MARKET_OPEN' || phase === 'MARKET_CLOSE');
   async function setPhase(c, day, phase) {
-    const secs = c.config.durations[phase], ms = secs ? secs * 1000 : null;
+    const secs = held(c, phase) ? 0 : c.config.durations[phase], ms = secs ? secs * 1000 : null;
     c.day = day; c.phase = phase;
     c.phase_ends_at = c.status === 'running' && ms ? now() + ms : null;
     c.remaining_ms = c.status === 'paused' ? ms : null;
@@ -302,7 +464,7 @@ export function createEngine(db, { now = Date.now } = {}) {
   async function step(c, actor) {
     const i = PHASE_INDEX[c.phase], from = `Day ${c.day} ${c.phase}`;
     if (i < PHASES.length - 1) await setPhase(c, c.day, PHASES[i + 1].key);
-    else if (c.day < c.config.days) await setPhase(c, c.day + 1, PHASES[0].key);
+    else if (c.day < c.config.days) { await db.run('UPDATE competitions SET locked_day = ? WHERE id = ?', c.day, c.id); await setPhase(c, c.day + 1, PHASES[0].key); }
     else {
       await db.run(`UPDATE competitions SET status='finished', phase_ends_at=NULL, remaining_ms=NULL WHERE id=?`, c.id);
       c.status = 'finished';
@@ -316,8 +478,10 @@ export function createEngine(db, { now = Date.now } = {}) {
       const c = await comp(id);
       if (!['running', 'paused'].includes(c.status)) conflict('The competition is not running.');
       if (expect && (expect.day !== c.day || expect.phase !== c.phase)) conflict('The competition has already moved on.');
+      if (held(c) && c.phase === 'MARKET_OPEN') conflict('Preview the settlement and confirm it to close this round.');
+      if (held(c) && (await db.get('SELECT released_day FROM competitions WHERE id = ?', id)).released_day < c.day) conflict('Release this round’s results before you go on.');
       // In automatic mode a zero-second phase is passed straight through.
-      while ((await step(c, actor)) && c.config.autoAdvance && !c.config.durations[c.phase]) actor = 'system';
+      while ((await step(c, actor)) && c.config.autoAdvance && !c.config.durations[c.phase] && !held(c)) actor = 'system';
       return c;
     });
   }
@@ -337,7 +501,7 @@ export function createEngine(db, { now = Date.now } = {}) {
       await db.run(`UPDATE competitions SET status='paused', phase_ends_at=NULL, remaining_ms=? WHERE id=?`, rem, id);
       await audit(id, 'system', 'paused_after_outage', { outageSeconds: Math.round(gap / 1000), remainingMs: rem });
     });
-    if (c.config.autoAdvance && (c.phase_ends_at === null || c.phase_ends_at <= t)) {
+    if (c.config.autoAdvance && !held(c) && (c.phase_ends_at === null || c.phase_ends_at <= t)) {
       try {
         await db.tx(async () => {
           // Dozens of browsers arrive at zero together; one moves the clock and the rest carry on.
@@ -428,38 +592,48 @@ export function createEngine(db, { now = Date.now } = {}) {
     return { INITIAL_ORDERS: 'initial', FINAL_EDIT: 'final' }[c.phase] ?? null;
   }
   function parse(raw) { try { return normaliseOrders(raw); } catch (e) { bad(e.message); } }
-  async function saveDraft(teamId, { day, stage, orders, client }) {
-    const clean = parse(orders);
+  /** Selected positions and temporary-capital orders, which travel with final orders. */
+  function parseSpecial(raw, stage) {
+    const picks = raw?.picks ?? [], fund = parse(raw?.fund ?? {});
+    if (!Array.isArray(picks) || picks.length > 50 || picks.some((p) => !Number.isInteger(p)) || new Set(picks).size !== picks.length) bad('Malformed selection.');
+    if (stage !== 'final' && (picks.length || Object.keys(fund).length)) bad('That can only be entered with your final orders.');
+    return { ...(picks.length ? { picks: [...picks].sort((a, b) => a - b) } : {}), ...(Object.keys(fund).length ? { fund } : {}) };
+  }
+  async function saveDraft(teamId, { day, stage, orders, special, client }) {
+    const clean = parse(orders), sp = parseSpecial(special, stage);
     return await db.tx(async () => {
       const t = await db.get('SELECT * FROM teams WHERE id = ?', teamId), c = await comp(t.comp_id);
       if (openStage(c) !== stage || c.day !== day) conflict('The order window is closed.');
       const am = await assetMap(c.id);
-      if (Object.keys(clean).some((id) => !am[id])) bad('Unknown asset in order.');
-      await db.run(`INSERT INTO drafts VALUES(?,?,?,?,1,?,?) ON CONFLICT(team_id, day, stage) DO UPDATE SET orders=excluded.orders, rev=drafts.rev+1, client=excluded.client, at=excluded.at`,
-        teamId, day, stage, JSON.stringify(clean), String(client ?? '').slice(0, 40), now());
+      if ([...Object.keys(clean), ...Object.keys(sp.fund ?? {}), ...(sp.picks ?? [])].some((id) => !am[id])) bad('Unknown asset in order.');
+      await db.run(`INSERT INTO drafts VALUES(?,?,?,?,1,?,?,?) ON CONFLICT(team_id, day, stage) DO UPDATE SET orders=excluded.orders, special=excluded.special, rev=drafts.rev+1, client=excluded.client, at=excluded.at`,
+        teamId, day, stage, JSON.stringify(clean), String(client ?? '').slice(0, 40), now(), JSON.stringify(sp));
       await db.run('UPDATE teams SET version = version + 1 WHERE id = ?', teamId); // teammates pick up the change
       return { rev: (await db.get('SELECT rev FROM drafts WHERE team_id=? AND day=? AND stage=?', teamId, day, stage)).rev };
     });
   }
-  async function submit(teamId, { day, stage, orders, client }, actor) {
-    const clean = parse(orders);
+  async function submit(teamId, { day, stage, orders, special, client }, actor) {
+    const clean = parse(orders), sp = parseSpecial(special, stage);
     return db.tx(async () => {
       const t = await db.get('SELECT * FROM teams WHERE id = ?', teamId), c = await comp(t.comp_id);
       if (openStage(c) !== stage || c.day !== day) conflict('The order window is closed. Your orders were not changed.');
-      const am = await assetMap(c.id);
+      const am = await assetMap(c.id), rules = rulesOn(c.config, day, stage === 'final' ? c.unlocked_day : 0), round = roundOf(c.config, day), prices = await currentPrices(c);
       if (stage === 'final') {
-        const dev = compareOrders(await frozenIntent(teamId, day), clean, am, c.config, await currentPrices(c));
+        const dev = compareOrders(await frozenIntent(teamId, day), clean, am, rules, prices);
         if (!dev.ok) throw new HttpError(422, dev.errors[0], { errors: dev.errors, assetErrors: dev.assetErrors });
       }
-      const ev = evaluateOrders(await account(teamId), clean, await currentPrices(c), am, c.config);
+      const ev = evaluateOrders(await account(teamId), clean, prices, am, rules);
       if (!ev.ok) throw new HttpError(422, ev.errors[0], { errors: ev.errors, assetErrors: ev.assetErrors, shortfall: ev.shortfall });
-      await saveDraft(teamId, { day, stage, orders: clean, client });
-      const text = JSON.stringify(clean);
-      const last = await db.get('SELECT id, orders, at FROM submissions WHERE team_id=? AND day=? AND stage=? ORDER BY id DESC LIMIT 1', teamId, day, stage);
-      if (last?.orders === text) return { at: last.at }; // retry or double click
+      const picks = sp.picks ?? [], wrong = checkSpecial({ round, grant: sp.fund && await grantOf(teamId, day), picks, fund: sp.fund ?? {}, ev, prices, assets: am, rules });
+      if (wrong.length) throw new HttpError(422, wrong[0], { errors: wrong });
+      const text = JSON.stringify(clean), spText = JSON.stringify(sp);
+      const last = await db.get('SELECT id, orders, special, at FROM submissions WHERE team_id=? AND day=? AND stage=? ORDER BY id DESC LIMIT 1', teamId, day, stage);
+      if (stage === 'final' && round.maxPicks && last && String(JSON.parse(last.special).picks ?? []) !== String(picks)) conflict(`${round.theme}: your selection was locked when you confirmed your final orders.`);
+      await saveDraft(teamId, { day, stage, orders: clean, special: sp, client });
+      if (last?.orders === text && last.special === spText) return { at: last.at }; // retry or double click
       const at = now();
-      await db.run('INSERT INTO submissions(comp_id,team_id,day,stage,orders,at,actor) VALUES(?,?,?,?,?,?,?)', c.id, teamId, day, stage, text, at, actor);
-      await db.run('UPDATE competitions SET admin_version = admin_version + 1 WHERE id = ?', c.id);
+      await db.run('INSERT INTO submissions(comp_id,team_id,day,stage,orders,at,actor,special) VALUES(?,?,?,?,?,?,?,?)', c.id, teamId, day, stage, text, at, actor, spText);
+      await note(c.id, actor, last ? 'orders_modified' : 'orders_submitted', { team: t.name, day, stage, orders: Object.keys(clean).length, ...(picks.length ? { selected: picks.map((p) => am[p].symbol) } : {}), ...(sp.fund ? { capitalOrders: Object.keys(sp.fund).length } : {}) });
       return { at };
     });
   }
@@ -467,7 +641,7 @@ export function createEngine(db, { now = Date.now } = {}) {
   // ---------- audited interventions ----------
   function needReason(r) { const s = String(r ?? '').trim(); if (s.length < 3) bad('Give a reason; it is kept in the audit log.'); return s.slice(0, 500); }
   async function teamIn(c, teamId) { const t = await db.get('SELECT * FROM teams WHERE id = ? AND comp_id = ?', teamId, c.id); if (!t) throw new HttpError(404, 'Team not found.'); return t; }
-  function started(c) { if (c.status === 'setup') conflict('The competition has not started.'); if (c.phase === 'ORDER_LOCK' && c.status !== 'finished') conflict('Orders are locked. Wait until they have executed.'); }
+  function started(c) { if (c.status === 'setup') conflict('The competition has not started.'); if (c.phase === 'ORDER_LOCK' && c.status !== 'finished') conflict('Orders are locked. Wait until they have executed.'); if (c.locked_day >= c.day) conflict('This round is locked. Corrections open again with the next round.'); }
   async function adminTrade(id, teamId, { assetId, side, qty }, reason, actor) {
     reason = needReason(reason);
     if (!SIDES.includes(side)) bad('Choose buy, sell, short or cover.');
@@ -537,15 +711,17 @@ export function createEngine(db, { now = Date.now } = {}) {
     await db.tx(async () => {
       const c = await comp(id);
       if (c.mode !== 'sandbox') throw new HttpError(403, 'Only a sandbox competition can be reset.');
-      for (const t of ['news_alloc', 'news_releases', 'submissions', 'order_snapshots', 'executions', 'trades', 'snapshots', 'margin_events']) await db.run(`DELETE FROM ${t} WHERE comp_id = ?`, id);
+      for (const t of ['news_alloc', 'news_releases', 'submissions', 'order_snapshots', 'executions', 'trades', 'snapshots', 'margin_events', 'capital_grants', 'capital_trades', 'adjustments', 'round_results', 'commentary']) await db.run(`DELETE FROM ${t} WHERE comp_id = ?`, id);
       for (const t of ['positions', 'drafts']) await db.run(`DELETE FROM ${t} WHERE team_id IN (SELECT id FROM teams WHERE comp_id = ?)`, id);
-      await db.run('UPDATE teams SET cash = 0, realised = 0 WHERE comp_id = ?', id);
-      await db.run(`UPDATE competitions SET status='setup', day=0, phase=NULL, phase_ends_at=NULL, remaining_ms=NULL, closed_day=0, prices_locked=0 WHERE id=?`, id);
+      await db.run('UPDATE teams SET cash = 0, realised = 0, dues = 0 WHERE comp_id = ?', id);
+      await db.run(`UPDATE competitions SET status='setup', day=0, phase=NULL, phase_ends_at=NULL, remaining_ms=NULL, closed_day=0, released_day=0, locked_day=0, unlocked_day=0, prices_locked=0 WHERE id=?`, id);
+      await db.run('DELETE FROM projector WHERE comp_id = ?', id);
       await audit(id, actor, 'sandbox_reset', {});
     });
   }
 
   return {
+    note, planClose, previewSettlement, settleDay, releaseResults, lockRound, setRound, setGrants, setUnlocked, roundData, writeCommentary, roundBegun, grantOf,
     comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, sendExtraNews, preflight, pricesOutsideLimit, leaderboard, openStage,
     start, pause, resume, advance, settle, adjustTime, updateConfig, saveDraft, submit, adminTrade, adminCash, adminSquareOff,
     createCompetition, cloneCompetition, resetSandbox,

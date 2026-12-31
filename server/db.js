@@ -50,7 +50,25 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, kind TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS login_fails(key TEXT PRIMARY KEY, n INTEGER NOT NULL, reset_at BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS ts_meta(version INTEGER NOT NULL);
 `;
-export const TABLES = [...SCHEMA.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
+// Version 2: special rounds, held results, the organisers' commentary and the projector. Only adds, so version 1 code keeps working.
+const V2 = `
+ALTER TABLE competitions ADD COLUMN released_day INTEGER NOT NULL DEFAULT 0, ADD COLUMN locked_day INTEGER NOT NULL DEFAULT 0, ADD COLUMN unlocked_day INTEGER NOT NULL DEFAULT 0;
+UPDATE competitions SET released_day = closed_day;
+ALTER TABLE teams ADD COLUMN dues BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE drafts ADD COLUMN special TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE submissions ADD COLUMN special TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE order_snapshots ADD COLUMN special TEXT NOT NULL DEFAULT '{}';
+CREATE TABLE IF NOT EXISTS capital_grants(${COMP}, ${TEAM}, day INTEGER NOT NULL, amount BIGINT NOT NULL CHECK(amount > 0), active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(team_id, day));
+CREATE TABLE IF NOT EXISTS capital_trades(${ID}, ${COMP}, ${TEAM}, day INTEGER NOT NULL, asset_id INTEGER NOT NULL REFERENCES assets(id), side TEXT NOT NULL, qty BIGINT NOT NULL, entry BIGINT NOT NULL, exit BIGINT, pnl BIGINT, at BIGINT NOT NULL, UNIQUE(team_id, day, asset_id));
+CREATE TABLE IF NOT EXISTS adjustments(${ID}, ${COMP}, ${TEAM}, day INTEGER NOT NULL, kind TEXT NOT NULL, asset_id INTEGER REFERENCES assets(id), base BIGINT NOT NULL, amount BIGINT NOT NULL, cash_after BIGINT NOT NULL, at BIGINT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS adjustments_once ON adjustments(team_id, day, kind, COALESCE(asset_id, 0));
+CREATE TABLE IF NOT EXISTS round_results(${COMP}, ${TEAM}, day INTEGER NOT NULL, data TEXT NOT NULL, pre TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY(team_id, day));
+CREATE TABLE IF NOT EXISTS commentary(${ID}, ${COMP}, day INTEGER NOT NULL, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS projector(comp_id INTEGER PRIMARY KEY REFERENCES competitions(id), key TEXT NOT NULL UNIQUE, state TEXT NOT NULL, frame TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 1);
+`;
+const names = (sql) => [...sql.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
+const V1_TABLES = names(SCHEMA);
+export const TABLES = [...V1_TABLES, ...names(V2)];
 const each = (list, fn) => list.map(fn).join('\n');
 const GUARDS = `
 CREATE OR REPLACE FUNCTION ts_immutable() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '% is immutable', TG_TABLE_NAME; END $$;
@@ -60,8 +78,14 @@ ${each(['order_snapshots', 'trades', 'audit'], (t) => `CREATE TRIGGER ${t}_immut
 ${each(['order_snapshots', 'trades', 'executions'], (t) => `CREATE TRIGGER ${t}_keep BEFORE DELETE ON ${t} FOR EACH ROW EXECUTE FUNCTION ts_keep_live();`)}
 -- Supabase publishes the public schema over its own web API. Row-level security with no policies closes
 -- that door; this server connects as the table owner and is unaffected.
-${each(TABLES, (t) => `ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY;`)}
+${each(V1_TABLES, (t) => `ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY;`)}
 INSERT INTO ts_meta VALUES (1);
+`;
+const UPGRADE = `${V2}
+${each(['capital_trades', 'adjustments', 'round_results'], (t) => `CREATE TRIGGER ${t}_keep BEFORE DELETE ON ${t} FOR EACH ROW EXECUTE FUNCTION ts_keep_live();`)}
+${each(['adjustments', 'round_results'], (t) => `CREATE TRIGGER ${t}_immutable BEFORE UPDATE ON ${t} FOR EACH ROW EXECUTE FUNCTION ts_immutable();`)}
+${each(names(V2), (t) => `ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY;`)}
+UPDATE ts_meta SET version = 2;
 `;
 
 async function connect({ url, dir }) {
@@ -112,11 +136,11 @@ export async function openDb(opts = {}) {
     writing: () => !!als.getStore()?.writing,
     close: () => conn.close(),
   };
-  const ready = `SELECT to_regclass('ts_meta') IS NOT NULL AS ok`;
-  if (!(await db.get(ready)).ok) await conn.tx(async (c) => {
-    await c.query('SELECT pg_advisory_xact_lock(727001)'); // two cold starts must not both create the schema
-    if ((await c.query(ready)).rows[0].ok) return;
-    await (c.exec ? c.exec(SCHEMA + GUARDS) : c.query(SCHEMA + GUARDS));
+  const ready = `SELECT to_regclass('ts_meta') IS NOT NULL AS ok`, version = async (q) => ((await q(ready)).rows[0].ok ? (await q('SELECT version FROM ts_meta')).rows[0].version : 0);
+  if ((await version((q) => conn.query(q))) < 2) await conn.tx(async (c) => {
+    await c.query('SELECT pg_advisory_xact_lock(727001)'); // two cold starts must not both change the schema
+    const at = await version((q) => c.query(q)), sql = (at < 1 ? SCHEMA + GUARDS : '') + (at < 2 ? UPGRADE : '');
+    if (sql) await (c.exec ? c.exec(sql) : c.query(sql));
   });
   return db;
 }

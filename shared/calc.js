@@ -35,7 +35,8 @@ export function valuePortfolio(account, prices, collateralPct) {
     };
   }
   const collateral = collateralFor(shortValue, collateralPct);
-  const equity = account.cash + longValue - shortValue;
+  const dues = account.dues ?? 0; // a recorded loss: counted in the portfolio value, taken from cash later
+  const equity = account.cash + longValue - shortValue - dues;
   for (const r of Object.values(rows)) {
     r.netPct = pctOf(r.longValue - r.shortValue, equity);
     r.grossPct = pctOf(r.longValue + r.shortValue, equity);
@@ -46,7 +47,7 @@ export function valuePortfolio(account, prices, collateralPct) {
     available: account.cash - restricted - collateral,
     ownCash: account.cash - restricted,
     longValue, shortValue, gross: longValue + shortValue, net: longValue - shortValue,
-    equity, realised: account.realised,
+    equity, dues, realised: account.realised - dues,
     unrealisedLong, unrealisedShort, unrealised: unrealisedLong + unrealisedShort,
     marginRatio: shortValue ? ((account.cash - restricted) / shortValue) * 100 : null,
     rows,
@@ -95,7 +96,7 @@ export function applyTrade(account, assetId, side, qty, price) {
 }
 
 export const cloneAccount = (a) => ({
-  cash: a.cash, realised: a.realised,
+  cash: a.cash, realised: a.realised, ...(a.dues === undefined ? {} : { dues: a.dues }),
   positions: Object.fromEntries(Object.entries(a.positions).map(([k, p]) => [k, { ...p }])),
 });
 
@@ -182,6 +183,7 @@ export function sideRule(initial = {}, side, rules) {
  * Compares final orders with the frozen initial ones. Every asset and side is judged on its own.
  * rules: { deviationPct, allowNewOrders, allowCancel, allowReversal, extraAssets, extraCap, extraCapTotal, extraShort }
  * An extra is an asset with no initial order. Their number and value are capped; without prices the value is not judged.
+ * deviationPct null means organisers have set no limit on changing orders.
  * rows: one per asset and side: { assetId, side, initial, final, min, max, deviation, status }
  */
 export function compareOrders(initial, final, assets, rules, prices) {
@@ -199,7 +201,8 @@ export function compareOrders(initial, final, assets, rules, prices) {
       if (!q && !f) continue;
       const row = { assetId: Number(id), side, initial: q, final: f, min: null, max: null, deviation: q ? ((f - q) / q) * 100 : null, status: 'within' };
       const fail = (status, msg) => { row.status = status; errors.push(msg); (assetErrors[id] ??= []).push(msg); };
-      if (q) {
+      if (rules.deviationPct === null) row.status = q ? (f ? 'within' : reversed ? 'reversed' : 'cancelled') : reversed ? 'reversal' : 'new';
+      else if (q) {
         const lim = quantityLimits(q, rules.deviationPct); Object.assign(row, lim);
         // An asset the organisers have just withdrawn cannot be ordered, so dropping it must stay possible.
         const withdrawn = a && ((!a.active && (side === 'buy' || side === 'short')) || (side === 'short' && !a.shortable));
@@ -229,13 +232,13 @@ export function compareOrders(initial, final, assets, rules, prices) {
 }
 
 /** Organisers' record: Order Book, confirmed and executed quantity for every team, day, asset and side. */
-export function intentTrail(orders, trades, assets, rules) {
+export function intentTrail(orders, trades, assets, rulesFor) {
   const done = {}, finals = {}, key = (...k) => k.join(':');
   for (const t of trades) if (t.source === 'order') { const k = key(t.day, t.teamId, t.assetId, t.side); done[k] = (done[k] ?? 0) + t.qty; }
   for (const o of orders) if (o.stage === 'final') finals[key(o.day, o.teamId)] = o;
   return orders.filter((o) => o.stage === 'initial').flatMap((o) => {
     const f = finals[key(o.day, o.teamId)], base = { day: o.day, teamId: o.teamId };
-    const rows = compareOrders(o.orders, f?.orders ?? {}, assets, rules).rows.map((r) => {
+    const rows = compareOrders(o.orders, f?.orders ?? {}, assets, rulesFor(o.day)).rows.map((r) => {
       const executed = done[key(o.day, o.teamId, r.assetId, r.side)] ?? 0;
       return { ...base, ...r, final: f && f.source !== 'none' ? r.final : null, executed, deviation: r.initial ? ((executed - r.initial) / r.initial) * 100 : null, status: !f ? 'pending' : f.source === 'none' ? 'unconfirmed' : f.source === 'carried_from_intent' ? 'carried' : r.status };
     });
@@ -250,10 +253,11 @@ export const TRAIL_STATUS = {
 
 export const MAX_DAILY_MOVE_PCT = 20;
 /** One message for each closing price that is further than the limit from the previous day's. prices: { [day]: paise } */
-export function priceLimitErrors(symbol, prices, days) {
+export function priceLimitErrors(symbol, prices, days, only) {
   const out = [];
   for (let d = 1; d <= days; d++) {
     const from = prices[d - 1], to = prices[d];
+    if (only && !only.includes(d)) continue;
     if (!from || !to || Math.abs(to - from) * 100 <= from * MAX_DAILY_MOVE_PCT) continue;
     const lo = Math.ceil(from * (100 - MAX_DAILY_MOVE_PCT) / 100), hi = Math.floor(from * (100 + MAX_DAILY_MOVE_PCT) / 100);
     out.push(`${symbol} day ${d}: ${rupees(to)} is ${(Math.abs(to / from - 1) * 100).toFixed(1)}% ${to > from ? 'above' : 'below'} day ${d - 1}. Prices can move at most ${MAX_DAILY_MOVE_PCT}% a day, so enter ${rupees(lo)} to ${rupees(hi)}.`);

@@ -61,3 +61,10 @@ export function useLive(stateUrl, pulseUrl) {
   const refresh = useCallback(() => kick.current(), []);
   return { state, online, linked, error, refresh, serverTime: () => Date.now() + offset.current };
 }
+
+/** Loads an address, and loads it again whenever the version changes. */
+export function useFetch(url, version) {
+  const [d, set] = useState(null);
+  useEffect(() => { let on = true; api('GET', url).then((x) => on && set(x)).catch(() => {}); return () => { on = false; }; }, [url, version]);
+  return d;
+}

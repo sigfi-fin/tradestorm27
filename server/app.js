@@ -6,6 +6,7 @@ import { createEngine, HttpError } from './engine.js';
 import { createViews, ONLINE_MS } from './views.js';
 import { readTable, toCsv, toXlsx, buildExports, priceSheet } from './files.js';
 import { loadSample } from './sample.js';
+import { createProjector } from './projector.js';
 import { TABLES } from './db.js';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -28,6 +29,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   const engine = createEngine(db, { now });
   const views = createViews(db, engine);
   const auth = createAuth(db, { secureCookie });
+  const projector = createProjector(db, engine);
 
   const app = express();
   app.disable('x-powered-by');
@@ -56,6 +58,9 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     res.json(r.user);
   });
   app.post('/api/logout', async (req, res) => { await auth.logout(req, res); res.json({ ok: true }); });
+
+  // The projector signs in with nothing but its link, and can read nothing but what organisers have put on screen.
+  app.get('/api/projector', async (req, res) => res.json(await projector.frameFor(req.get('X-Projector'))));
 
   app.use('/api', async (req, res, next) => {
     req.user = await auth.identify(req);
@@ -149,6 +154,16 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   admin.patch(`${C}/config`, act(async (id, b, by) => await engine.updateConfig(id, b, by)));
   admin.post(`${C}/start`, act(async (id, _b, by) => await engine.start(id, by)));
   admin.post(`${C}/advance`, act(async (id, b, by) => { await engine.advance(id, { day: b.day, phase: b.phase }, by); }));
+  admin.get(`${C}/settlement`, async (req, res) => res.json(await engine.previewSettlement(intId(req.params.id))));
+  admin.post(`${C}/settle`, act(async (id, b, by) => await engine.settleDay(id, b, by)));
+  admin.post(`${C}/release`, act(async (id, b, by) => await engine.releaseResults(id, b, by)));
+  admin.post(`${C}/lock`, act(async (id, b, by) => await engine.lockRound(id, b, by)));
+  admin.patch(`${C}/rounds/:day`, act(async (id, b, by, req) => await engine.setRound(id, Number(req.params.day), b, by)));
+  admin.put(`${C}/capital`, act(async (id, b, by) => await engine.setGrants(id, b, by)));
+  admin.post(`${C}/unlock`, act(async (id, b, by) => await engine.setUnlocked(id, b, by)));
+  admin.get(`${C}/pulse`, async (req, res) => res.json(await projector.view(intId(req.params.id), req.query.day ? intId(req.query.day) : 0)));
+  admin.post(`${C}/projector`, act(async (id, b, by) => await projector.act(id, b, by)));
+  admin.post(`${C}/commentary`, act(async (id, b, by) => await projector.commentary(id, b, by)));
   admin.post(`${C}/pause`, act(async (id, _b, by) => await engine.pause(id, by)));
   admin.post(`${C}/resume`, act(async (id, _b, by) => await engine.resume(id, by)));
   admin.post(`${C}/time`, act(async (id, b, by) => await engine.adjustTime(id, b.seconds, by)));
@@ -261,7 +276,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     const c = await engine.comp(id), list = Array.isArray(b.prices) ? b.prices : [];
     if (c.status === 'setup') await unlocked(id);
     const reason = c.status === 'setup' ? undefined : text(b.reason, 500, 'A reason for changing a locked price');
-    await db.tx(async () => {
+    return await db.tx(async () => {
       for (const p of list) {
         const a = await db.get('SELECT symbol FROM assets WHERE id = ? AND comp_id = ?', intId(p.assetId), id);
         if (!a || !Number.isInteger(p.day) || p.day < 0 || p.day > c.config.days) throw new HttpError(400, 'Invalid price cell.');
@@ -271,7 +286,14 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
         if (old !== value) await engine.audit(id, by, c.status === 'setup' ? 'price_set' : 'intervention_price', { symbol: a.symbol, day: p.day, from: old ?? null, to: value, reason });
       }
       // Checked once every cell is in place, so a whole row can be changed together.
-      for (const assetId of new Set(list.map((p) => Number(p.assetId)))) withinLimit(await engine.pricesOutsideLimit(c, assetId));
+      // After the start only the edited days are judged: a changed close may need the later days entered again.
+      const later = [];
+      for (const assetId of new Set(list.map((p) => Number(p.assetId)))) {
+        const days = c.status === 'setup' ? undefined : list.filter((p) => Number(p.assetId) === assetId).map((p) => p.day);
+        withinLimit(await engine.pricesOutsideLimit(c, assetId, days));
+        if (days) later.push(...await engine.pricesOutsideLimit(c, assetId));
+      }
+      return { later };
     });
   }));
   admin.post(`${C}/prices/lock`, act(async (id, b, by) => { await setupOnly(id, 'The price lock'); await db.run('UPDATE competitions SET prices_locked = ? WHERE id = ?', b.locked ? 1 : 0, id); await engine.audit(id, by, b.locked ? 'prices_locked' : 'prices_unlocked'); }));
@@ -326,7 +348,12 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   }));
   admin.post(`${C}/news/allocate`, act(async (id, b, by) => { const c = await editableDay(id, b.day); await db.tx(async () => { await engine.ensureAllocation(c, b.day, { regenerate: true }); await engine.audit(id, by, 'news_allocated', { day: b.day }); }); }));
 
-  admin.post(`${C}/news/extra`, act((id, b, by) => engine.sendExtraNews(id, b, by)));
+  admin.post(`${C}/news/extra`, act(async (id, b, by) => {
+    if (!Array.isArray(b.teams)) return engine.sendExtraNews(id, b, by);
+    if (!b.teams.length || b.teams.length > 200 || new Set(b.teams.map((t) => t?.teamId)).size !== b.teams.length) throw new HttpError(400, 'Choose at least one team.');
+    let sent = 0; for (const t of b.teams) sent += (await engine.sendExtraNews(id, { teamId: t.teamId, count: t.count, day: b.day }, by)).sent; // all or none
+    return { sent };
+  }));
 
   // Exports
   const file = (res, name, type, body) => res.set({ 'Content-Type': type, 'Content-Disposition': `attachment; filename="${name}"` }).send(body);

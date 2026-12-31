@@ -55,6 +55,7 @@ export const priceSheet = (assets, classes, days) => {
     ...assets.map((a) => [a.symbol, a.name, cn[a.classId], a.descr, ...D.map((d) => (a.prices[d] ? a.prices[d] / 100 : ''))])];
 };
 
+const ADJUSTMENT = { shield: 'Free Hit compensation', multiplier: 'Double Down adjustment', capital_profit: 'Extra Capital profit', capital_loss_recorded: 'Extra Capital loss, recorded', capital_loss: 'Extra Capital loss, deducted' };
 export async function buildExports(db, engine, views, id) {
   const c = await engine.comp(id), v = await views.adminView(id), news = await views.newsView(id), snaps = await views.snapshotsView(id), act = await views.activityView(id);
   const T = Object.fromEntries(v.teams.map((t) => [t.id, t.name])), A = Object.fromEntries(v.assets.map((a) => [a.id, a])), C = Object.fromEntries(v.classes.map((x) => [x.id, x.name]));
@@ -81,9 +82,12 @@ export async function buildExports(db, engine, views, id) {
   }
   sheets['Order changes'] = diff;
   sheets['Order Book vs executed'] = [['Day', 'Team', 'Asset', 'Side', 'Initial quantity', 'Minimum allowed', 'Maximum allowed', 'Confirmed quantity', 'Executed quantity', 'Executed against initial %', 'Result'],
-    ...intentTrail(act.orders, act.trades, A, c.config).map((x) => [x.day, T[x.teamId], A[x.assetId]?.symbol ?? '', x.side ?? '', x.initial ?? '', x.min ?? '', x.max ?? '', x.final ?? '', x.executed ?? '', x.deviation == null ? '' : p2(x.deviation), TRAIL_STATUS[x.status]])];
+    ...intentTrail(act.orders, act.trades, A, (d) => act.rules[d]).map((x) => [x.day, T[x.teamId], A[x.assetId]?.symbol ?? '', x.side ?? '', x.initial ?? '', x.min ?? '', x.max ?? '', x.final ?? '', x.executed ?? '', x.deviation == null ? '' : p2(x.deviation), TRAIL_STATUS[x.status]])];
   sheets['Executed trades'] = [['Trade ID', 'Day', 'Team', 'Asset', 'Side', 'Quantity', 'Price', 'Value', 'Realised P&L', 'Cash after', 'Source', 'Reason', 'By', 'Time (UTC)'],
     ...act.trades.map((t) => [t.id, t.day, T[t.teamId], A[t.assetId]?.symbol, t.side, t.qty, r(t.price), r(t.value), r(t.realised), r(t.cashAfter), t.source, t.reason ?? '', t.actor, iso(t.at)])];
+  sheets['Round results'] = [['Round', 'Team', 'Value before', 'Normal P&L', 'Privilege adjustments', 'Extra Capital P&L', 'Net P&L', 'Value after'], ...act.results.map((x) => [x.day, T[x.teamId], r(x.equityBefore), r(x.normal), r(x.extra), r(x.fundPnl), r(x.net), r(x.equityAfter)])];
+  sheets['Settlement adjustments'] = [['Round', 'Team', 'Type', 'Asset', 'P&L it is based on', 'Cash credited or debited', 'Cash after'], ...act.adjustments.map((x) => [x.day, T[x.teamId], ADJUSTMENT[x.kind] ?? x.kind, A[x.assetId]?.symbol ?? '', r(x.base), r(x.amount), r(x.cashAfter)])];
+  sheets['Extra Capital ledger'] = [['Round', 'Team', 'Asset', 'Side', 'Quantity', 'Entry price', 'Exit price', 'P&L'], ...act.fundTrades.map((x) => [x.day, T[x.teamId], A[x.assetId]?.symbol, x.side, x.qty, r(x.entry), r(x.exit), r(x.pnl)])];
   const hold = [['Day', 'Team', 'Asset', 'Asset Class', 'Long qty', 'Short qty', 'Price', 'Long value', 'Short value', 'Average cost', 'Average short price', 'Unrealised P&L', 'Gross % of portfolio', 'Net % of portfolio']];
   const cls = [['Day', 'Team', 'Asset Class', 'Long value', 'Short value', 'Gross exposure', 'Net exposure', 'Long %', 'Short %', 'Gross %', 'Net %']];
   const daily = [['Day', 'Team', 'Portfolio value', 'Cash balance', 'Available cash', 'Restricted short proceeds', 'Reserved collateral', 'Long exposure', 'Short exposure', 'Gross exposure', 'Net exposure', 'Gross %', 'Net %', 'Cash %', 'Realised P&L', 'Unrealised P&L', 'Daily return %', 'Cumulative return %', 'Rank']];

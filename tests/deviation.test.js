@@ -63,7 +63,7 @@ run('the server holds final orders to the frozen initial ones, whatever is sent'
   assert.equal(va.account.positions[R].long, 150); assert.equal(va.account.positions[G].short, 15); assert.equal(va.trades.length, 2);
   assert.equal(vb.account.positions[R].long, 100, 'unconfirmed: the initial orders go ahead, not the draft'); assert.equal(vc.trades.length, 0);
   // The organisers' record, and nobody else's.
-  const act = (await x.admin.get(`${x.A}/activity`)).data, trail = intentTrail(act.orders, act.trades, Object.fromEntries((await x.state()).assets.map((z) => [z.id, z])), (await x.state()).competition.config);
+  const act = (await x.admin.get(`${x.A}/activity`)).data, trail = intentTrail(act.orders, act.trades, Object.fromEntries((await x.state()).assets.map((z) => [z.id, z])), (d) => act.rules[d]);
   assert.deepEqual(trail.map((r) => [r.initial, r.executed, r.status]), [[100, 150, 'within'], [10, 15, 'within'], [100, 100, 'carried'], [undefined, undefined, 'no_intent']]);
   assert.equal((await a.get(`${x.A}/activity`)).status, 403);
   assert.match((await x.admin.get(`${x.A}/export?sheet=${encodeURIComponent('Order Book vs executed')}`)).text, /1,Team 1,RELI,buy,100,50,150,150,150,50,Within limit/);

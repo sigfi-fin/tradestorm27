@@ -40,25 +40,28 @@ function useOrders(s, live) {
   const base = stage === 'final' ? srv.final.draft?.orders ?? srv.final.submitted?.orders ?? srv.initial.locked?.orders ?? {}
     : stage === 'initial' ? srv.initial.draft?.orders ?? srv.initial.submitted?.orders ?? {}
       : srv.final.locked?.orders ?? srv.initial.locked?.orders ?? srv[c.phase === 'FINAL_EDIT' ? 'final' : 'initial'].draft?.orders ?? {};
+  // Selections and temporary-capital orders are saved and sent together with final orders.
+  const f = srv.final, baseSp = (stage === 'final' ? f.draft?.special ?? f.submitted?.special : f.locked?.special) ?? {}, [localSp, setLocalSp] = useState(null), special = localSp ?? baseSp;
   const [local, setLocal] = useState(null), [saving, setSaving] = useState('');
   const timer = useRef(), seq = useRef(0), key = `${day}:${stage}`, was = useRef(key);
   // A new window starts from the server's copy.
-  useEffect(() => { if (was.current !== key) { was.current = key; clearTimeout(timer.current); seq.current++; setLocal(null); setSaving(''); } }, [key]);
+  useEffect(() => { if (was.current !== key) { was.current = key; clearTimeout(timer.current); seq.current++; setLocal(null); setLocalSp(null); setSaving(''); } }, [key]);
   useEffect(() => () => clearTimeout(timer.current), []);
   const orders = local ?? base;
-  const flush = useCallback(async (o) => {
+  const flush = useCallback(async (o, sp) => {
     const n = ++seq.current; setSaving('Saving draft…');
-    try { await api('PUT', '/team/draft', { day, stage, orders: normaliseOrders(o), client: CLIENT }); if (n === seq.current) { setSaving('Draft saved'); live.refresh(); } }
-    catch (e) { if (n === seq.current) { setSaving(e.status === 0 ? 'Draft not saved. Retrying…' : e.message); if (e.status === 0) timer.current = setTimeout(() => flush(o), 2500); } }
+    try { await api('PUT', '/team/draft', { day, stage, orders: normaliseOrders(o), special: stage === 'final' ? sp : undefined, client: CLIENT }); if (n === seq.current) { setSaving('Draft saved'); live.refresh(); } }
+    catch (e) { if (n === seq.current) { setSaving(e.status === 0 ? 'Draft not saved. Retrying…' : e.message); if (e.status === 0) timer.current = setTimeout(() => flush(o, sp), 2500); } }
   }, [day, stage]); // eslint-disable-line
   // Once the server holds exactly what is on screen, follow the server again (a teammate may be editing too).
-  useEffect(() => { if (local && saving === 'Draft saved' && same(normaliseOrders(local), base)) setLocal(null); }, [local, saving, base]);
+  useEffect(() => { if (local && saving === 'Draft saved' && same(normaliseOrders(local), base)) setLocal(null); if (localSp && saving === 'Draft saved' && same(localSp, baseSp)) setLocalSp(null); }, [local, saving, base, localSp, baseSp]);
   const set = (id, side, v) => {
     const o = { ...orders, [id]: { ...orders[id], [side]: v } }; if (!v) delete o[id][side]; if (!Object.keys(o[id]).length) delete o[id];
-    setLocal(o); setSaving('Editing…'); clearTimeout(timer.current); timer.current = setTimeout(() => flush(o), 450);
+    setLocal(o); setSaving('Editing…'); clearTimeout(timer.current); timer.current = setTimeout(() => flush(o, special), 450);
   };
-  const replace = (o) => { setLocal(o); clearTimeout(timer.current); flush(o); };
-  return { stage, orders: useMemo(() => normaliseOrders(orders), [orders]), set, replace, saving, stop: () => clearTimeout(timer.current), sent: () => { seq.current++; setSaving('Draft saved'); } };
+  const setSpecial = (sp) => { setLocalSp(sp); setSaving('Editing…'); clearTimeout(timer.current); timer.current = setTimeout(() => flush(orders, sp), 450); };
+  const replace = (o) => { setLocal(o); clearTimeout(timer.current); flush(o, special); };
+  return { stage, orders: useMemo(() => normaliseOrders(orders), [orders]), special, setSpecial, set, replace, saving, stop: () => clearTimeout(timer.current), sent: () => { seq.current++; setSaving('Draft saved'); } };
 }
 
 function Trade({ s, live, news, onNews }) {
@@ -66,22 +69,27 @@ function Trade({ s, live, news, onNews }) {
   const assets = useMemo(() => Object.fromEntries(s.assets.map((a) => [a.id, a])), [s.assets]);
   const prices = useMemo(() => Object.fromEntries(s.assets.map((a) => [a.id, a.price])), [s.assets]);
   // After execution the orders are already in the holdings, so nothing further is proposed.
-  const done = c.closedDay === c.day || c.phase === 'MARKET_OPEN' || c.status === 'finished';
+  const done = c.closedDay === c.day || c.phase === 'MARKET_OPEN' || c.phase === 'MARKET_CLOSE' || c.status === 'finished';
   const active = done ? {} : orders;
   const ev = useMemo(() => evaluateOrders(s.account, active, prices, assets, c.rules), [s.account, active, prices, assets, c.rules]);
   // Final editing is judged against the frozen initial orders, never against later edits.
   const first = stage === 'final' ? s.orders.initial.locked?.orders ?? {} : null;
   const dev = useMemo(() => (first ? compareOrders(first, active, assets, c.rules, prices) : { ok: true, errors: [], assetErrors: {}, rows: [], extras: 0 }), [first, active, assets, c.rules, prices]);
-  const ok = ev.ok && dev.ok, problems = [...new Set([...dev.errors, ...ev.errors])];
+  const sp = s.special, eligible = Object.entries(ev.after.rows).filter(([, r]) => r.long || r.short), picks = stage === 'final' && sp?.max ? (O.special.picks ?? []).filter((id) => eligible.some(([k]) => Number(k) === id)) : [];
+  const fund = stage === 'final' && sp?.fund ? normaliseOrders(O.special.fund ?? {}) : {}, fundEv = useMemo(() => (sp?.fund ? evaluateOrders({ cash: sp.fund.amount, realised: 0, positions: {} }, fund, prices, assets, { ...c.rules, maxAssetPct: sp.fund.maxAssetPct, allowShort: c.rules.allowShort && sp.fund.allowShort }) : { ok: true, errors: [] }), [sp, JSON.stringify(fund), prices, assets, c.rules]); // eslint-disable-line
+  const special = { ...(picks.length ? { picks: [...picks].sort((p, q) => p - q) } : {}), ...(Object.keys(fund).length ? { fund } : {}) };
+  const ok = ev.ok && dev.ok && fundEv.ok, problems = [...new Set([...dev.errors, ...ev.errors, ...fundEv.errors])], [sure, setSure] = useState(false);
   const [msg, setMsg] = useState(null), [busy, setBusy] = useState(false);
-  const submitted = stage && s.orders[stage].submitted, upToDate = submitted && same(submitted.orders, orders);
+  const submitted = stage && s.orders[stage].submitted, upToDate = submitted && same(submitted.orders, orders) && same(submitted.special, special), locksPick = stage === 'final' && sp?.max > 0 && !submitted;
   const send = async () => {
+    if (locksPick && !sure) { setSure(true); setTimeout(() => setSure(false), 6000); return; }
+    setSure(false);
     setBusy(true); setMsg(null); O.stop();
-    try { await api('POST', '/team/submit', { day: c.day, stage, orders, client: CLIENT }); O.sent(); setMsg(null); live.refresh(); } catch (e) { setMsg(e.message); live.refresh(); }
+    try { await api('POST', '/team/submit', { day: c.day, stage, orders, special: stage === 'final' ? special : undefined, client: CLIENT }); O.sent(); setMsg(null); live.refresh(); } catch (e) { setMsg(e.message); live.refresh(); }
     setBusy(false);
   };
   const x = exposures(ev.after, assets, s.classes), v = ev.after, b = ev.before, count = Object.keys(orders).length;
-  const range = (a, side) => { const q = first?.[a.id]?.[side]; if (!q) return null; const l = quantityLimits(q, c.rules.deviationPct); return <small className="lim">{l.min === l.max ? qty(l.min) : `${qty(l.min)}–${qty(l.max)}`}</small>; };
+  const range = (a, side) => { const q = first?.[a.id]?.[side]; if (!q || c.rules.deviationPct === null) return null; const l = quantityLimits(q, c.rules.deviationPct); return <small className="lim">{l.min === l.max ? qty(l.min) : `${qty(l.min)}–${qty(l.max)}`}</small>; };
   // A barred box stays usable while it holds a number, so the number can be removed.
   const barred = (a, side) => first && !active[a.id]?.[side] && (['new', 'reversal'].includes(sideRule(first[a.id], side, c.rules)) || (sideRule(first[a.id], side, c.rules) === 'extra' && !active[a.id] && dev.extras >= c.rules.extraAssets));
   const [byAmount, setByAmount] = useState(() => { try { return localStorage.getItem('orderBy') === 'amount'; } catch { return false; } });
@@ -89,7 +97,10 @@ function Trade({ s, live, news, onNews }) {
   const input = (a, side, off) => <td className="q"><OrderBox key={byAmount} byAmount={byAmount} label={`${SIDE[side]} ${a.symbol}`} side={side} unitPrice={a.price} value={active[a.id]?.[side]} disabled={!stage || off || barred(a, side)} onSet={(n) => O.set(a.id, side, n)} />{range(a, side)}</td>;
   return (
     <>
-      <div className={`banner ${stage ? 'go' : ''}`}><strong>{c.status === 'finished' ? 'The competition has finished.' : c.status === 'paused' ? 'The competition is paused.' : phaseInfo(c.phase).label}</strong><span>{c.status === 'running' ? phaseInfo(c.phase).hint : c.status === 'paused' ? 'The clock is frozen for everyone. Your draft is safe.' : 'Final portfolios are shown below.'}</span></div>
+      <div className={`banner ${stage ? 'go' : ''}`}><strong>{c.status === 'finished' ? 'The competition has finished.' : c.status === 'paused' ? 'The competition is paused.' : phaseInfo(c.phase).label}</strong><span>{c.resultsPending ? 'The market has closed. Your results appear here when SIGFi releases them.' : c.status === 'running' ? phaseInfo(c.phase).hint : c.status === 'paused' ? 'The clock is frozen for everyone. Your draft is safe.' : 'Final portfolios are shown below.'}</span></div>
+      {sp && <div className={`privilege pv-${sp.style}`}><strong>{sp.title}</strong><p>{sp.text}</p>{sp.note && <small>{sp.note}</small>}</div>}
+      {b.available < 0 && c.status !== 'finished' && <div className="banner alarm" role="alert"><strong>Your cash is {inr(-b.available)} short</strong><span>Sell holdings to cover it. You can’t open new trades until you do.</span></div>}
+      {done && !c.resultsPending && c.phase === 'MARKET_CLOSE' && s.results.at(-1)?.day === c.day && <Result r={s.results.at(-1)} s={s} />}
       {news.length > 0 && !done && <div className="ticker">{news.map((n) => <button type="button" key={n.id} onClick={onNews} title={n.content}><small>{n.asset ?? n.assetClass ?? 'Market'}{n.extra && <b className="bonus-tag">Extra</b>}</small>{n.headline}</button>)}</div>}
       <div className="terminal">
         <div className="stack">
@@ -107,7 +118,9 @@ function Trade({ s, live, news, onNews }) {
                 </tr>{errs.length > 0 && <tr className="rowerr"><td colSpan={daily ? 12 : 13}>{errs.join(' ')}</td></tr>}</Fragment>;
               })}</Fragment>)}</tbody></table>
         </Panel>
-        {first && <Limits s={s} dev={dev} />}
+        {sp?.max > 0 && !done && <Picks s={s} sp={sp} stage={stage} eligible={eligible} assets={assets} picks={stage === 'final' ? picks : s.orders.final.locked?.special.picks ?? []} fixed={!!submitted} onSet={(p) => O.setSpecial({ ...O.special, picks: p })} />}
+        {sp?.fund && !done && <Fund sp={sp} s={s} stage={stage} ev={fundEv} fund={stage === 'final' ? fund : s.orders.final.locked?.special.fund ?? {}} byAmount={byAmount} onSet={(id, side, n) => { const o = { ...O.special.fund, [id]: { [side]: n } }; if (!n) delete o[id]; O.setSpecial({ ...O.special, fund: o }); }} />}
+        {first && c.rules.deviationPct !== null && <Limits s={s} dev={dev} />}
         </div>
         <aside>
           <Panel title="Order summary">
@@ -127,7 +140,7 @@ function Trade({ s, live, news, onNews }) {
             {daily && ev.totals.short > 0 && <p className="muted small">Shorts are closed automatically at today’s closing price.</p>}
             {ev.warnings.map((w) => <p key={w} className="msgs warn">{w}</p>)}
             {stage && <>
-              <button type="button" className={`primary big ${upToDate ? 'ok' : ''}`} disabled={busy || !ok || upToDate} onClick={send}>{busy ? 'Sending…' : upToDate ? (stage === 'initial' ? 'Order Book submitted' : 'Final orders confirmed') : stage === 'initial' ? 'Submit Order Book' : 'Confirm Final Orders'}</button>
+              <button type="button" className={`primary big ${upToDate ? 'ok' : ''} ${sure ? 'sure' : ''}`} disabled={busy || !ok || upToDate} onClick={send}>{busy ? 'Sending…' : sure ? (picks.length ? `Lock ${picks.map((id) => assets[id].symbol).join(' and ')}? Press again` : 'No position selected. Press again') : upToDate ? (stage === 'initial' ? 'Order Book submitted' : 'Final orders confirmed') : stage === 'initial' ? 'Submit Order Book' : 'Confirm Final Orders'}</button>
               {msg && <p className="err" role="alert">{msg}</p>}
               <p className="muted small">{upToDate ? `Received at ${time(submitted.at)}. You can still change it until the timer ends.` : submitted ? `You have changes that are not submitted. Your ${time(submitted.at)} version stands until you submit again.`
                 : stage === 'initial' ? `Not submitted yet. Drafts are saved but do not count.${c.rules.allowNewOrders ? '' : c.rules.extraAssets ? ` In final editing you can add up to ${c.rules.extraAssets} assets you leave out now, ${capText(c.rules)}.` : ' Anything you leave out now cannot be traded later today.'}` : c.unconfirmedPolicy === 'intent' ? 'Not confirmed yet. If you do not confirm before the timer ends, your Order Book will go ahead unchanged.' : 'Not confirmed yet. If you do not confirm before the timer ends, you will make no trades today.'}</p>
@@ -142,6 +155,31 @@ function Trade({ s, live, news, onNews }) {
       </div>
     </>
   );
+}
+
+/** Choosing which positions a privilege applies to. Fixed once final orders are confirmed. */
+function Picks({ s, sp, stage, eligible, assets, picks, fixed, onSet }) {
+  const open = stage === 'final' && !fixed;
+  return <Panel title={sp.pickTitle} actions={<span className="muted">{picks.length} of {sp.max} selected</span>}>
+    {stage !== 'final' && !s.orders.final.locked ? <p className="muted">You choose during final editing. Other teams never see your choice.</p> : !eligible.length ? <p className="muted">You will hold no position after these orders, so there is nothing to select.</p>
+      : <div className="picks">{eligible.map(([id, r]) => { const n = Number(id), on = picks.includes(n); return <label key={id}><input type="checkbox" checked={on} disabled={!open || (!on && picks.length >= sp.max && sp.max > 1)} onChange={() => onSet(on ? picks.filter((x) => x !== n) : sp.max === 1 ? [n] : [...picks, n])} /><span><strong>{assets[n]?.symbol}</strong> <Tag side={r.short ? 'short' : 'buy'}>{r.short ? 'Short' : 'Long'}</Tag><small>{qty(r.short || r.long)} units, {inr(r.shortValue || r.longValue)}</small></span></label>; })}</div>}
+    {stage === 'final' && <p className="muted small">{fixed ? 'Your selection is locked.' : 'Your selection locks when you confirm your final orders. Other teams never see it.'}</p>}
+  </Panel>;
+}
+/** The temporary trading capital, kept apart from the team's own portfolio. */
+function Fund({ sp, s, stage, ev, fund, byAmount, onSet }) {
+  const open = stage === 'final', left = ev.after?.available ?? sp.fund.amount, rows = open ? s.assets.filter((a) => a.active) : s.assets.filter((a) => fund[a.id]);
+  return <Panel flush title={sp.title.split(' – ').at(-1)} actions={<span>{inr(left)} of {inr(sp.fund.amount)} left</span>}>
+    <p className="note">{open ? 'These trades use only this capital and close by themselves at the end of the round. Your own holdings are not touched. Shorts need 120% of their value.' : s.orders.final.locked ? 'Your locked trades with this capital.' : 'You can trade with it during final editing. Other teams never see these trades.'}</p>
+    {rows.length > 0 && <table className="orders fund"><thead><tr><th>Asset</th><th>Price</th><th>Buy</th>{sp.fund.allowShort && <th>Short</th>}<th>Value</th></tr></thead><tbody>{rows.map((a) => { const o = fund[a.id] ?? {}, n = (o.buy ?? 0) + (o.short ?? 0), errs = ev.assetErrors?.[a.id]; return <Fragment key={a.id}><tr className={n ? 'touched' : ''}><th><b>{a.symbol}</b><small>{a.name}</small></th><td>{price(a.price)}</td>{['buy', ...(sp.fund.allowShort ? ['short'] : [])].map((side) => <td key={side} className="q"><OrderBox key={byAmount} byAmount={byAmount} label={`${SIDE[side]} ${a.symbol} with additional capital`} side={side} unitPrice={a.price} value={o[side]} disabled={!open || (side === 'short' && !a.shortable)} onSet={(q) => onSet(a.id, side, q)} /></td>)}<td>{n ? inr(n * a.price) : '–'}</td></tr>{errs && <tr className="rowerr"><td colSpan={5}>{errs.join(' ')}</td></tr>}</Fragment>; })}</tbody></table>}
+  </Panel>;
+}
+const ADJUST = { shield: 'Loss covered', multiplier: 'Multiplied profit or loss', capital_profit: 'Profit on additional capital', capital_loss_recorded: 'Loss on additional capital, taken after the last round', capital_loss: 'Earlier loss on additional capital' };
+export const adjustName = (t) => (t.kind === 'shield' && t.base >= 0 ? 'Protected, no loss to cover' : ADJUST[t.kind]);
+function Result({ r, s }) {
+  const own = r.rows.filter((x) => x.adjust), sym = (id) => s.assets.find((a) => a.id === id)?.symbol;
+  return <Panel title={`Round ${r.day} result`} actions={<strong className={tone(r.net)}>{signed(r.net)}</strong>}><dl className="sum result"><dt>Value before</dt><dd>{inr(r.equityBefore)}</dd><dt>Profit or loss on your positions</dt><dd className={tone(r.normal)}>{signed(r.normal)}</dd>
+    {own.map((x) => <Fragment key={x.assetId}><dt>{x.pnl < 0 && x.adjust > 0 ? 'Loss covered' : 'Multiplied'}: {sym(x.assetId)}</dt><dd className={tone(x.adjust)}>{signed(x.adjust)}</dd></Fragment>)}{r.deployed > 0 && <><dt>Additional capital</dt><dd className={tone(r.fundPnl)}>{signed(r.fundPnl)}</dd></>}<dt className="strong">Value after</dt><dd className="strong">{inr(r.equityAfter)}</dd></dl></Panel>;
 }
 
 const capText = (r) => `up to ${inr(r.extraCap)} ${r.extraCapTotal ? 'in total' : 'each'}`;
@@ -199,7 +237,7 @@ export function PositionTable({ v, assets }) {
   if (!rows.length) return <Empty>No open positions.</Empty>;
   return <table className="grid"><thead><tr><th>Asset</th><th>Position</th><th>Quantity</th><th>Average price</th><th>Price now</th><th>Market value</th><th>Unrealised P&L</th><th>Share</th></tr></thead><tbody>{rows.map(([id, r]) => { const a = assets.find((q) => q.id === Number(id)), pnl = r.longPnl + r.shortPnl; return <tr key={id}><th>{a?.symbol}<small>{a?.name}</small></th><td><Tag side={r.short ? 'short' : 'buy'}>{r.short ? 'Short' : 'Long'}</Tag></td><td>{qty(r.short || r.long)}</td><td>{price(r.short ? r.avgShort : r.avgCost)}</td><td>{price(r.price)}</td><td>{inr(r.longValue - r.shortValue)}</td><td className={tone(pnl)}>{signed(pnl)}</td><td>{pct(r.netPct)}</td></tr>; })}</tbody></table>;
 }
-export const MARGIN = { breach: 'Margin breach', square_off: 'Forced square-off', insolvent: 'Still short of cash after square-off', orders_rejected: 'Orders rejected at execution' };
+export const MARGIN = { breach: 'Margin breach', square_off: 'Forced square-off', insolvent: 'Still short of cash after square-off', orders_rejected: 'Orders rejected at execution', cash_below_zero: 'Cash below zero' };
 /** Profit by asset, best realised return first. Percentages are of what the closed or open units cost, or were shorted for. */
 function AssetReturns({ s, v }) {
   const by = {}, of = (id) => (by[id] ??= { realised: 0, basis: 0, open: null, openBasis: 0 });
@@ -212,11 +250,13 @@ function Portfolio({ s }) {
   const c = s.competition, v = valuePortfolio(s.account, Object.fromEntries(s.assets.map((a) => [a.id, a.price])), c.rules.collateralPct), last = s.snapshots.at(-1), cum = v.equity / c.initialCapital - 1;
   return (
     <>
-      {v.available < 0 && <div className="banner alarm" role="alert"><strong>Margin breach</strong><span>You need {inr(-v.available)} more available cash. Cover shorts or sell holdings.</span></div>}
+      {v.available < 0 && <div className="banner alarm" role="alert"><strong>Your cash is {inr(-v.available)} short</strong><span>Sell holdings to cover it. You can’t open new trades until you do.</span></div>}
       <div className="stats">
         <Stat label="Portfolio value" value={inr(v.equity)} /><Stat label="Return since start" value={ret(cum)} tone={tone(cum)} /><Stat label="Last day’s return" value={ret(last?.day ? last.dailyReturn : null)} tone={tone(last?.dailyReturn)} />
         <Stat label="Cash left" value={inr(v.available)} /><Stat label="Reserved collateral" value={inr(v.collateral)} note={`${c.rules.collateralPct}% of open shorts`} /><Stat label="Short proceeds held" value={inr(v.restricted)} /><Stat label="Realised P&L" value={signed(v.realised)} tone={tone(v.realised)} /><Stat label="Unrealised P&L" value={signed(v.unrealised)} tone={tone(v.unrealised)} />
+        {v.dues > 0 && <Stat label="Loss to be taken after the last round" value={inr(v.dues)} note="Already counted in your portfolio value" />}
       </div>
+      {s.results.length > 0 && <Result r={s.results.at(-1)} s={s} />}
       <Panel title="Positions" flush><PositionTable v={v} assets={s.assets} /></Panel>
       <AssetReturns s={s} v={v} />
       <Panel title="Portfolio value by day"><DayLine label="Portfolio value" points={s.snapshots.map((p) => ({ x: p.day, y: p.equity }))} format={inr} /></Panel>
@@ -226,9 +266,12 @@ function Portfolio({ s }) {
 }
 const SOURCE = { order: 'Your order', day_end: 'Closed at day end', square_off: 'Forced square-off', admin: 'SIGFi correction' };
 function Ledger({ s }) {
-  if (!s.trades.length) return <Panel title="Trade history"><Empty>No trades have executed yet.</Empty></Panel>;
+  if (!s.trades.length && !s.fundTrades.length) return <Panel title="Trade history"><Empty>No trades have executed yet.</Empty></Panel>;
   const left = valuePortfolio(s.account, Object.fromEntries(s.assets.map((a) => [a.id, a.price])), s.competition.rules.collateralPct).available;
-  return <Panel title="Trade history" flush actions={<span>Cash left now: <strong>{inr(left)}</strong></span>}><table className="grid"><thead><tr><th>Day</th><th className="l">Asset</th><th>Side</th><th>Quantity</th><th>Price</th><th>Value</th><th>Realised P&L</th><th>Source</th></tr></thead><tbody>{[...s.trades].reverse().map((t) => <tr key={t.id}><th>Day {t.day}</th><td className="l">{s.assets.find((a) => a.id === t.assetId)?.symbol ?? 'Closed asset'}</td><td><Tag side={t.side}>{SIDE[t.side]}</Tag></td><td>{qty(t.qty)}</td><td>{price(t.price)}</td><td>{inr(t.value)}</td><td className={tone(t.realised)}>{t.realised ? signed(t.realised) : '–'}</td><td title={t.reason ?? ''}>{SOURCE[t.source]}</td></tr>)}</tbody></table></Panel>;
+  const sym = (id) => s.assets.find((a) => a.id === id)?.symbol ?? '–';
+  return <><Panel title="Trade history" flush actions={<span>Cash left now: <strong>{inr(left)}</strong></span>}><table className="grid"><thead><tr><th>Day</th><th className="l">Asset</th><th>Side</th><th>Quantity</th><th>Price</th><th>Value</th><th>Realised P&L</th><th>Source</th></tr></thead><tbody>{[...s.trades].reverse().map((t) => <tr key={t.id}><th>Day {t.day}</th><td className="l">{s.assets.find((a) => a.id === t.assetId)?.symbol ?? 'Closed asset'}</td><td><Tag side={t.side}>{SIDE[t.side]}</Tag></td><td>{qty(t.qty)}</td><td>{price(t.price)}</td><td>{inr(t.value)}</td><td className={tone(t.realised)}>{t.realised ? signed(t.realised) : '–'}</td><td title={t.reason ?? ''}>{SOURCE[t.source]}</td></tr>)}</tbody></table></Panel>
+    {s.adjustments.length > 0 && <Panel title="Settlement adjustments" flush><table className="grid"><thead><tr><th>Day</th><th className="l">Type</th><th className="l">Asset</th><th>Based on P&L of</th><th>Cash change</th></tr></thead><tbody>{[...s.adjustments].reverse().map((t, i) => <tr key={i}><th>Day {t.day}</th><td className="l">{adjustName(t)}</td><td className="l">{sym(t.assetId)}</td><td>{signed(t.base)}</td><td className={tone(t.amount)}>{signed(t.amount)}</td></tr>)}</tbody></table></Panel>}
+    {s.fundTrades.length > 0 && <Panel title="Additional capital trades" flush><table className="grid"><thead><tr><th>Day</th><th className="l">Asset</th><th>Side</th><th>Quantity</th><th>Bought or shorted at</th><th>Closed at</th><th>P&L</th></tr></thead><tbody>{[...s.fundTrades].reverse().map((t, i) => <tr key={i}><th>Day {t.day}</th><td className="l">{sym(t.assetId)}</td><td><Tag side={t.side}>{SIDE[t.side]}</Tag></td><td>{qty(t.qty)}</td><td>{price(t.entry)}</td><td>{price(t.exit)}</td><td className={tone(t.pnl)}>{t.pnl == null ? '–' : signed(t.pnl)}</td></tr>)}</tbody></table></Panel>}</>;
 }
 function Board({ s }) {
   const full = s.leaderboard.mode === 'full', rows = s.leaderboard.rows, me = rows.find((r) => r.teamId === s.team.id), over = s.competition.status === 'finished', level = rows.length < 2 || rows.every((r) => r.rank === 1), rest = level ? rows : rows.filter((r) => r.rank > 3);

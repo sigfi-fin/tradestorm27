@@ -20,6 +20,7 @@ This uses an embedded Postgres and takes about 30 seconds. To run the same tests
 | Margin breaches, automatic and manual | `calc.test.js`, `platform.test.js` |
 | Exposure calculations and admin exposure figures | `calc.test.js`, `lifecycle.test.js` |
 | Leaderboard privacy, audited corrections, sandbox separation, imports | `platform.test.js` |
+| Free Hit, Double Down, Extra Capital, secret rule, settlement, release, projector privacy | `rounds.test.js` |
 | Pause and resume, refresh, reconnection, outage, restart, backup and restore | `clock-and-recovery.test.js` |
 | Complete seven days with 15 teams, rebuilt independently from the trade ledger | `lifecycle.test.js` |
 
@@ -34,6 +35,6 @@ Do this in a sandbox on the real address.
 5. Reveal the Order Books, change an order in final editing, and check that other teams still see the original.
 6. Try to short more than the cash allows. The site should state the extra cash needed.
 7. Pause and resume. Every timer should freeze and continue together.
-8. Close the market and compare one team's value with your own spreadsheet.
+8. Preview and confirm the settlement, reveal a card on the projector, release the results, and compare one team's value with your own spreadsheet.
 9. Download the Excel workbook and a backup.
 10. Reset the sandbox.
