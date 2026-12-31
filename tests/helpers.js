@@ -45,7 +45,7 @@ export async function arena(n = 3, config = {}, opts) {
   const { id } = (await b.admin.post('/api/admin/competitions', { name: 'Test', mode: 'sandbox' })).data;
   const A = `/api/admin/c/${id}`;
   await b.admin.post(`${A}/sample`);
-  await b.admin.patch(`${A}/config`, { config: { autoAdvance: false, ...config } });
+  await b.admin.patch(`${A}/config`, { config: { autoAdvance: false, manualResults: false, ...config } });
   const creds = (await b.admin.post(`${A}/teams`, { names: Array.from({ length: n }, (_, i) => `Team ${i + 1}`) })).data.credentials;
   const teams = await Promise.all(creds.map(async (c) => { const t = b.client(); const r = await t.login(c.username, c.password); if (r.status !== 200) throw new Error('login failed'); return Object.assign(t, c); }));
   const state = async () => (await b.admin.get(`${A}/state`)).data;

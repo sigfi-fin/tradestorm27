@@ -13,7 +13,7 @@ Market control lists anything missing and will not start until it is fixed.
 
 ## Run a day
 
-The large blue button always performs the next step. In automatic mode the steps happen when the timer ends.
+The large blue button always performs the next step. In automatic mode the steps happen when the timer ends, except settling a round and releasing its results, which wait for you.
 
 | Button | What happens |
 | --- | --- |
@@ -44,9 +44,46 @@ Set these under Settings before the start. They cannot change afterwards.
 
 **Orders and ledger**, then **Order Book vs executed**, compares both for every team and day. The same table is under Exports. Teams cannot see it. A correcting trade booked by an organiser is not bound by these limits.
 
-## Reward a team with extra news
+## Reward teams with extra news
 
-On Market control, **Extra news for one team** is open from the news release until final orders lock. Choose the team and how many cards. The site picks them at random from that day's cards the team has not seen. Only that team sees them, marked Extra, and other teams are not told. The next day's news is dealt as usual. Each release is in the audit log.
+On Market control, **Give extra news** is open from the news release until final orders lock. One window lists every team; set how many cards each gets and send them together. The site picks them at random from that day's cards the team has not seen. Only those teams see them, marked Extra, and other teams are not told. The next day's news is dealt as usual. Each release is in the audit log.
+
+## Settle and release a round
+
+A round is a trading day. The clock waits for you twice:
+
+1. When trades have executed, press **Preview settlement**. Check the closing prices and every team's result, then **Confirm settlement**. If a price changed since the preview, the site asks you to look again. A round settles once.
+2. Teams still see their old portfolios. Present the results on the projector if you like, then press **Release results to teams**. The next day can start after that.
+
+Before the start, Settings can switch both to automatic. Closing prices for the current round can be typed under **Rounds** until you confirm the settlement, and never more than 20% from the previous close.
+
+## Special rounds
+
+**Rounds** lists all seven with their themes, special mechanics and status. Change any round before it begins.
+
+| Round | What is special |
+| --- | --- |
+| 1, 2 | Normal trading |
+| 3 Market Crash | You type the closing prices. Teams get no warning |
+| 4 Free Hit | Each team protects one position. A loss on it is paid back in full; a profit is kept |
+| 5 Double Down | Each team picks up to two positions. Their profit or loss counts twice |
+| 6 Extra Capital | You choose an amount for each team in one window before the round. The team trades with it separately in final editing |
+| 7 Final Showdown | Your secret switch removes the limits on changing orders |
+
+- Teams choose Free Hit and Double Down positions during final editing, from anything they will hold. The choice locks at the first confirmation. A team that does not confirm has no choice recorded. Other teams never see choices or Extra Capital trades.
+- A Double Down loss can take cash below zero. Nothing is sold. In the next round the team can only sell until its cash is covered.
+- Extra Capital positions close at the end of the round and the team keeps any profit. A loss counts on the leaderboard at once and is taken from cash after the last round.
+- The round 7 switch works from the moment initial orders close until final orders lock. Teams learn of it only when you turn it on. Cash and collateral rules stay.
+
+## Market Pulse and the projector
+
+**Market Pulse** shows each settled round's movers, winners, losers, short sellers, leaderboard and the effect of its special rule. Only organisers can open it.
+
+1. Press **Open projector screen** and drag that window to the projector. Press F11 for full screen. The link needs no sign-in, so do not share it.
+2. Choose the round and press **Use round**.
+3. Reveal cards one at a time, or place by place. The small preview shows exactly what the audience sees. Nothing else is ever sent to the projector.
+4. **Freeze the screen** lets you prepare changes and show them together. **Waiting screen**, announcements, the price ticker and animations have their own buttons.
+5. Commentary is written from the round's results. Edit, delete or add lines, tick the ones you want and reveal them.
 
 ## Watch
 

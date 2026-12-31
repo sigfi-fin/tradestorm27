@@ -16,6 +16,8 @@ export async function restore(db, dump) {
     }
     for (const t of TABLES) if (dump.tables[t]?.some((r) => 'id' in r))
       await db.get(`SELECT setval(pg_get_serial_sequence('${t}', 'id'), (SELECT MAX(id) FROM ${t})) AS v`);
+    // Backups from before results could be held back: every closed day had been published.
+    if (dump.tables.competitions?.some((c) => !('released_day' in c))) await db.run('UPDATE competitions SET released_day = closed_day');
     // Anything that was running comes back paused, so the organiser decides when to continue.
     await db.run(`UPDATE competitions SET status='paused', remaining_ms = CASE WHEN phase_ends_at IS NULL THEN NULL ELSE GREATEST(0, phase_ends_at - heartbeat_at) END, phase_ends_at=NULL WHERE status='running'`);
   });

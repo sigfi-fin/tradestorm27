@@ -66,6 +66,7 @@ export function Countdown({ comp, serverTime }) {
   useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 250); return () => clearInterval(t); }, []);
   if (comp.status === 'setup' || comp.status === 'finished') return <div className="count idle">--:--</div>;
   const ms = comp.status === 'paused' ? comp.remainingMs : comp.endsAt === null ? null : comp.endsAt - serverTime();
+  if (ms === null && ['MARKET_OPEN', 'MARKET_CLOSE'].includes(comp.phase)) return <div className="count idle" title="Waiting for the organisers">--:--</div>;
   if (ms === null) return <div className="count idle" title="The organisers move this phase on by hand">No limit</div>;
   const s = Math.max(0, Math.ceil(ms / 1000)), low = s <= 30 && comp.status === 'running';
   return <div className={`count ${low ? 'low' : ''}`} role="timer">{String(Math.floor(s / 60)).padStart(2, '0')}:{String(s % 60).padStart(2, '0')}</div>;

@@ -228,6 +228,9 @@ run('extra news reaches one team only, after the release and before final orders
   const v = await x.view(a); assert.equal(v.news.length, 6); assert.equal(new Set(v.news.map((n) => n.id)).size, 6, 'no repeats'); assert.ok(v.news.every((n) => today.has(n.id)), 'only today’s cards'); assert.deepEqual(v.news.map((n) => n.extra), [false, false, false, false, true, true]); assert.deepEqual(v.news.slice(0, 4).map((n) => n.id), mine);
   const other = await x.view(b); assert.deepEqual(other.news, before.news); assert.ok(!JSON.stringify(other).includes('"extra":true'), 'other teams get no hint');
   assert.ok((await x.admin.get(`${x.A}/activity`)).data.audit.some((e) => e.type === 'extra_news_sent' && e.detail.cards.length === 2));
+  const many = (teams) => x.admin.post(`${x.A}/news/extra`, { day: 1, teams }), third = st.teams[2].id, size = async (t) => (await x.view(t)).news.length;
+  assert.equal((await many([{ teamId: third, count: 1 }, { teamId: id, count: 9 }])).status, 400); assert.equal(await size(x.teams[2]), 4, 'one wrong line sends nothing'); assert.equal((await many([])).status, 400);
+  assert.equal((await many([{ teamId: third, count: 1 }, { teamId: st.teams[1].id, count: 2 }])).data.sent, 3); assert.deepEqual([await size(x.teams[2]), await size(b)], [5, 6]);
   await x.to('FINAL_EDIT'); assert.equal((await send(4)).status, 200); assert.equal((await send(1)).status, 400, 'nothing left to give'); await x.to('ORDER_LOCK'); assert.equal((await send(1)).status, 409);
   await x.to('INITIAL_ORDERS', 2); assert.equal((await x.view(a)).news.filter((n) => n.day === 2).length, 4, 'the next day is back to normal');
 });

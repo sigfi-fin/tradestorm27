@@ -1,10 +1,11 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, setSignedOut } from './api.js';
 import { Brand } from './ui.jsx';
 import Team from './Team.jsx';
-import Admin from './Admin.jsx';
 import './styles.css';
+
+const Admin = lazy(() => import('./Admin.jsx')), Projector = lazy(() => import('./Projector.jsx'));
 
 function Login({ onIn, note }) {
   const [u, setU] = useState(''), [p, setP] = useState(''), [err, setErr] = useState(null), [busy, setBusy] = useState(false);
@@ -30,4 +31,4 @@ function App() {
   const signOut = async () => { await api('POST', '/logout', {}).catch(() => {}); setNote(null); setMe(null); };
   return me.kind === 'admin' ? <Admin me={me} onSignOut={signOut} /> : <Team onSignOut={signOut} />;
 }
-createRoot(document.getElementById('root')).render(<StrictMode><App /></StrictMode>);
+createRoot(document.getElementById('root')).render(<StrictMode><Suspense fallback={<main className="login"><Brand big /></main>}>{window.location.pathname === '/projector' ? <Projector /> : <App />}</Suspense></StrictMode>);
