@@ -4,6 +4,7 @@ import { gzipSync } from 'node:zlib';
 import { createAuth, hashPassword, generatePassword } from './auth.js';
 import { createEngine, HttpError } from './engine.js';
 import { createViews, ONLINE_MS } from './views.js';
+import { createUndo } from './undo.js';
 import { findClass } from './classes.js';
 import { readTable, toCsv, toXlsx, buildExports, priceSheet } from './files.js';
 import { loadSample } from './sample.js';
@@ -31,6 +32,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   const views = createViews(db, engine);
   const auth = createAuth(db, { secureCookie });
   const projector = createProjector(db, engine, { now });
+  const undo = createUndo(db, engine, projector, { now }); engine.onStep(undo.recorded);
 
   const app = express();
   app.disable('x-powered-by');
@@ -105,6 +107,8 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     const r = await db.tx(() => fn(req.params.id ? intId(req.params.id) : null, req.body ?? {}, req.user.username, req));
     res.json(r ?? { ok: true });
   };
+  /** An organiser action that the Back button can take back. */
+  const step = (label, fn) => act((id, b, by, req) => undo.recorded(id, by, label, () => fn(id, b, by, req)));
   const setupOnly = async (id, what) => { const c = await engine.comp(id); if (c.status !== 'setup') throw new HttpError(409, `${what} cannot be changed after the competition has started.`); return c; };
 
   admin.get('/admins', async (_q, res) => res.json(await db.all('SELECT id, username, created_at AS "createdAt" FROM admins ORDER BY id')));
@@ -148,28 +152,29 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   });
 
   const C = '/c/:id';
-  admin.get(`${C}/state`, async (req, res) => { const id = intId(req.params.id); await engine.settle(id); res.json(await views.adminView(id)); });
+  admin.get(`${C}/state`, async (req, res) => { const id = intId(req.params.id); await engine.settle(id); res.json({ ...await views.adminView(id), undo: await undo.view(id) }); });
   admin.get(`${C}/news`, async (req, res) => res.json((await views.newsView(intId(req.params.id)))));
   admin.get(`${C}/snapshots`, async (req, res) => res.json((await views.snapshotsView(intId(req.params.id)))));
   admin.get(`${C}/activity`, async (req, res) => res.json((await views.activityView(intId(req.params.id)))));
-  admin.patch(`${C}/config`, act(async (id, b, by) => await engine.updateConfig(id, b, by)));
-  admin.post(`${C}/start`, act(async (id, _b, by) => await engine.start(id, by)));
-  admin.post(`${C}/advance`, act(async (id, b, by) => { await engine.advance(id, { day: b.day, phase: b.phase }, by); }));
+  admin.patch(`${C}/config`, step('Change settings', async (id, b, by) => await engine.updateConfig(id, b, by)));
+  admin.post(`${C}/start`, step('Start competition', async (id, _b, by) => await engine.start(id, by)));
+  admin.post(`${C}/advance`, step('Next step', async (id, b, by) => { await engine.advance(id, { day: b.day, phase: b.phase }, by); }));
   admin.get(`${C}/settlement`, async (req, res) => res.json(await engine.previewSettlement(intId(req.params.id))));
-  admin.post(`${C}/settle`, act(async (id, b, by) => await engine.settleDay(id, b, by)));
-  admin.post(`${C}/release`, act(async (id, b, by) => await engine.releaseResults(id, b, by)));
-  admin.post(`${C}/lock`, act(async (id, b, by) => await engine.lockRound(id, b, by)));
-  admin.patch(`${C}/rounds/:day`, act(async (id, b, by, req) => await engine.setRound(id, Number(req.params.day), b, by)));
-  admin.put(`${C}/capital`, act(async (id, b, by) => await engine.setGrants(id, b, by)));
-  admin.post(`${C}/unlock`, act(async (id, b, by) => await engine.setUnlocked(id, b, by)));
+  admin.post(`${C}/settle`, step('Confirm settlement', async (id, b, by) => await engine.settleDay(id, b, by)));
+  admin.post(`${C}/release`, step('Release results to teams', async (id, b, by) => await engine.releaseResults(id, b, by)));
+  admin.post(`${C}/lock`, step('Lock round', async (id, b, by) => await engine.lockRound(id, b, by)));
+  admin.patch(`${C}/rounds/:day`, step('Edit a round', async (id, b, by, req) => await engine.setRound(id, Number(req.params.day), b, by)));
+  admin.put(`${C}/capital`, step('Extra Capital amounts', async (id, b, by) => await engine.setGrants(id, b, by)));
+  admin.post(`${C}/unlock`, step('Round 7 rule switch', async (id, b, by) => await engine.setUnlocked(id, b, by)));
   admin.get(`${C}/pulse`, async (req, res) => res.json(await projector.view(intId(req.params.id), req.query.day ? intId(req.query.day) : 0)));
   admin.post(`${C}/projector`, act(async (id, b, by) => await projector.act(id, b, by)));
   admin.post(`${C}/commentary`, act(async (id, b, by) => await projector.commentary(id, b, by)));
+  admin.post(`${C}/undo`, act(async (id, b, by) => await undo.back(id, b.id, by)));
   admin.post(`${C}/pause`, act(async (id, _b, by) => await engine.pause(id, by)));
   admin.post(`${C}/resume`, act(async (id, _b, by) => await engine.resume(id, by)));
   admin.post(`${C}/time`, act(async (id, b, by) => await engine.adjustTime(id, b.seconds, by)));
   admin.post(`${C}/reset`, act(async (id, _b, by) => await engine.resetSandbox(id, by)));
-  admin.post(`${C}/sample`, act(async (id, _b, by) => {
+  admin.post(`${C}/sample`, step('Load sample data', async (id, _b, by) => {
     const c = await setupOnly(id, 'Sample data');
     if (c.mode !== 'sandbox') throw new HttpError(403, 'Sample data can only be loaded into a sandbox.');
     if ((await engine.assets(id)).length || (await db.get('SELECT 1 FROM news WHERE comp_id = ?', id))) throw new HttpError(409, 'This sandbox already has assets or news.');
@@ -203,9 +208,9 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
 
     return { credentials: made.map(({ name, username, password }) => ({ name, username, password })) };
   };
-  admin.post(`${C}/teams`, act(addTeams));
+  admin.post(`${C}/teams`, step('Add teams', addTeams));
   // A sheet with one team per row: its name and, if wanted, its own username and password.
-  admin.post(`${C}/teams/import`, upload, act(async (id, _b, by, req) => {
+  admin.post(`${C}/teams/import`, upload, step('Upload team sheet', async (id, _b, by, req) => {
     const rows = await table(req), col = (r, names) => names.map((n) => r[n]).find(Boolean) || undefined;
     const teams = rows.map((r) => ({ line: r.line, name: col(r, ['team name', 'team', 'name']), username: col(r, ['userid', 'user id', 'username', 'user name', 'email', 'email id', 'login']), password: col(r, ['password', 'pass']) }));
     for (const t of teams) if (!t.name) throw new HttpError(400, `Row ${t.line}: the Team Name is missing. The sheet needs the columns Team Name, Userid and Password.`);
@@ -213,7 +218,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     return addTeams(id, { teams }, by);
   }));
   const teamOf = async (id, tid) => { const t = await db.get('SELECT * FROM teams WHERE id = ? AND comp_id = ?', intId(tid), id); if (!t) throw new HttpError(404, 'Team not found.'); return t; };
-  admin.patch(`${C}/teams/:tid`, act(async (id, b, by, req) => {
+  admin.patch(`${C}/teams/:tid`, step('Edit a team', async (id, b, by, req) => {
     const t = await teamOf(id, req.params.tid);
     const pw = b.password ? await hashPassword(chosenPassword(b.password, t.name)) : null;
     await db.tx(async () => {
@@ -228,34 +233,34 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
       await engine.audit(id, by, 'team_edited', { team: t.name, name: b.name, username: b.username, active: b.active });
     });
   }));
-  admin.post(`${C}/teams/:tid/password`, act(async (id, _b, by, req) => {
+  admin.post(`${C}/teams/:tid/password`, step('New team password', async (id, _b, by, req) => {
     const t = await teamOf(id, req.params.tid), password = generatePassword();
     await db.run('UPDATE teams SET pw = ? WHERE id = ?', await hashPassword(password), t.id);
     await auth.revoke('team', t.id);
     await engine.audit(id, by, 'team_password_reset', { team: t.name });
     return { credentials: [{ name: t.name, username: t.username, password }] };
   }));
-  admin.delete(`${C}/teams/:tid`, act(async (id, _b, by, req) => {
+  admin.delete(`${C}/teams/:tid`, step('Delete a team', async (id, _b, by, req) => {
     await setupOnly(id, 'The team list'); const t = await teamOf(id, req.params.tid);
     await db.tx(async () => { await auth.revoke('team', t.id); await db.run('DELETE FROM teams WHERE id = ?', t.id); await engine.audit(id, by, 'team_deleted', { team: t.name }); });
   }));
-  admin.post(`${C}/teams/:tid/trade`, act(async (id, b, by, req) => await engine.adminTrade(id, intId(req.params.tid), b, b.reason, by)));
-  admin.post(`${C}/teams/:tid/cash`, act(async (id, b, by, req) => await engine.adminCash(id, intId(req.params.tid), b.amount, b.reason, by)));
-  admin.post(`${C}/teams/:tid/square-off`, act(async (id, b, by, req) => await engine.adminSquareOff(id, intId(req.params.tid), b.reason, by)));
+  admin.post(`${C}/teams/:tid/trade`, step('Book a correction trade', async (id, b, by, req) => await engine.adminTrade(id, intId(req.params.tid), b, b.reason, by)));
+  admin.post(`${C}/teams/:tid/cash`, step('Adjust a team’s cash', async (id, b, by, req) => await engine.adminCash(id, intId(req.params.tid), b.amount, b.reason, by)));
+  admin.post(`${C}/teams/:tid/square-off`, step('Force a square-off', async (id, b, by, req) => await engine.adminSquareOff(id, intId(req.params.tid), b.reason, by)));
 
   // Asset classes, assets, prices
   const unlocked = async (id) => { const c = await setupOnly(id, 'Prices'); if (c.prices_locked) throw new HttpError(409, 'Prices are locked. Unlock them first.'); return c; };
-  admin.post(`${C}/classes`, act(async (id, b, by) => {
+  admin.post(`${C}/classes`, step('Add asset class', async (id, b, by) => {
     await setupOnly(id, 'Asset classes'); const name = text(b.name, 60, 'Class name');
     if ((await db.get('SELECT 1 FROM classes WHERE comp_id = ? AND lower(name) = lower(?)', id, name))) throw new HttpError(409, 'That class already exists.');
     await db.run('INSERT INTO classes(comp_id,name,commodity) VALUES(?,?,?)', id, name, b.commodity ? 1 : 0); await engine.audit(id, by, 'class_created', { name });
   }));
-  admin.patch(`${C}/classes/:cid`, act(async (id, b, by, req) => {
+  admin.patch(`${C}/classes/:cid`, step('Edit asset class', async (id, b, by, req) => {
     await setupOnly(id, 'Asset classes'); const name = text(b.name, 60, 'Class name'), cid = intId(req.params.cid);
     if ((await db.get('SELECT 1 FROM classes WHERE comp_id = ? AND lower(name) = lower(?) AND id <> ?', id, name, cid))) throw new HttpError(409, 'That class already exists.');
     await db.run('UPDATE classes SET name = ?, commodity = ? WHERE id = ? AND comp_id = ?', name, b.commodity ? 1 : 0, cid, id); await engine.audit(id, by, 'class_edited', { name, commodity: !!b.commodity });
   }));
-  admin.delete(`${C}/classes/:cid`, act(async (id, _b, by, req) => {
+  admin.delete(`${C}/classes/:cid`, step('Delete asset class', async (id, _b, by, req) => {
     await setupOnly(id, 'Asset classes'); const cid = intId(req.params.cid);
     if (await db.get('SELECT 1 FROM assets WHERE class_id = ?', cid)) throw new HttpError(409, 'Move or delete the assets in this class first.');
     await db.run('DELETE FROM classes WHERE id = ? AND comp_id = ?', cid, id); await engine.audit(id, by, 'class_deleted', { classId: cid });
@@ -263,13 +268,13 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   const classIn = async (id, cid) => { if (!(await db.get('SELECT 1 FROM classes WHERE id = ? AND comp_id = ?', intId(cid), id))) throw new HttpError(400, 'Choose an asset class.'); return cid; };
   const symbol = (v) => { const s = text(v, 15, 'Symbol').toUpperCase(); if (!/^[A-Z0-9][A-Z0-9.&_-]*$/.test(s)) throw new HttpError(400, `"${s}" is not a valid symbol.`); return s; };
   const symFree = async (id, s, except = 0) => { if (await db.get('SELECT 1 FROM assets WHERE comp_id = ? AND symbol = ? AND id <> ?', id, s, except)) throw new HttpError(409, `${s} already exists.`); return s; };
-  admin.post(`${C}/assets`, act(async (id, b, by) => {
+  admin.post(`${C}/assets`, step('Add asset', async (id, b, by) => {
     await unlocked(id);
     const s = await symFree(id, symbol(b.symbol));
     await db.run('INSERT INTO assets(comp_id,class_id,name,symbol,descr,shortable) VALUES(?,?,?,?,?,?)', id, (await classIn(id, b.classId)), text(b.name, 80, 'Name'), s, text(b.descr, 300, 'Description', { optional: true }), b.shortable === false ? 0 : 1);
     await engine.audit(id, by, 'asset_created', { symbol: s });
   }));
-  admin.patch(`${C}/assets/:aid`, act(async (id, b, by, req) => {
+  admin.patch(`${C}/assets/:aid`, step('Edit asset', async (id, b, by, req) => {
     const aid = intId(req.params.aid), c = await engine.comp(id), a = await db.get('SELECT * FROM assets WHERE id = ? AND comp_id = ?', aid, id);
     if (!a) throw new HttpError(404, 'Asset not found.');
     if (c.status !== 'setup' && ['name', 'symbol', 'classId', 'descr'].some((k) => b[k] !== undefined)) throw new HttpError(409, 'After the start only the active and shortable switches can change.');
@@ -277,12 +282,12 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
       b.classId === undefined ? a.class_id : (await classIn(id, b.classId)), b.descr === undefined ? a.descr : text(b.descr, 300, 'Description', { optional: true }), +(b.active ?? !!a.active), +(b.shortable ?? !!a.shortable), aid);
     await engine.audit(id, by, 'asset_edited', { symbol: a.symbol, ...b });
   }));
-  admin.delete(`${C}/assets/:aid`, act(async (id, _b, by, req) => {
+  admin.delete(`${C}/assets/:aid`, step('Delete asset', async (id, _b, by, req) => {
     await unlocked(id); const a = await db.get('SELECT * FROM assets WHERE id = ? AND comp_id = ?', intId(req.params.aid), id); if (!a) throw new HttpError(404, 'Asset not found.');
     await db.run('DELETE FROM assets WHERE id = ?', a.id); await engine.audit(id, by, 'asset_deleted', { symbol: a.symbol });
   }));
   const withinLimit = (errors) => { if (errors.length) throw new HttpError(400, errors[0], { errors }); };
-  admin.put(`${C}/prices`, act(async (id, b, by) => {
+  admin.put(`${C}/prices`, step('Change prices', async (id, b, by) => {
     const c = await engine.comp(id), list = Array.isArray(b.prices) ? b.prices : [];
     if (c.status === 'setup') await unlocked(id);
     const reason = c.status === 'setup' ? undefined : text(b.reason, 500, 'A reason for changing a locked price');
@@ -306,9 +311,9 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
       return { later };
     });
   }));
-  admin.post(`${C}/prices/lock`, act(async (id, b, by) => { await setupOnly(id, 'The price lock'); await db.run('UPDATE competitions SET prices_locked = ? WHERE id = ?', b.locked ? 1 : 0, id); await engine.audit(id, by, b.locked ? 'prices_locked' : 'prices_unlocked'); }));
+  admin.post(`${C}/prices/lock`, step('Price lock', async (id, b, by) => { await setupOnly(id, 'The price lock'); await db.run('UPDATE competitions SET prices_locked = ? WHERE id = ?', b.locked ? 1 : 0, id); await engine.audit(id, by, b.locked ? 'prices_locked' : 'prices_unlocked'); }));
   const table = async (req) => { if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'Choose a CSV or Excel file.'); try { return await readTable(req.body); } catch (e) { throw new HttpError(400, `Could not read the file. ${e.message}`); } };
-  admin.post(`${C}/prices/import`, upload, act(async (id, _b, by, req) => {
+  admin.post(`${C}/prices/import`, upload, step('Import prices', async (id, _b, by, req) => {
     const rows = await table(req);
     return await db.tx(async () => {
       const c = await unlocked(id);
@@ -337,11 +342,11 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   const clearAlloc = async (id, day) => await db.run('DELETE FROM news_alloc WHERE comp_id = ? AND day = ?', id, day);
   const ref = async (tbl, id, v) => { if (!v) return null; if (!(await db.get(`SELECT 1 FROM ${tbl} WHERE id = ? AND comp_id = ?`, intId(v), id))) throw new HttpError(400, 'Unknown related asset or class.'); return v; };
   const newsFields = async (id, b) => [text(b.headline, 200, 'Headline'), text(b.content, 4000, 'News content'), (await ref('assets', id, b.assetId)), (await ref('classes', id, b.classId))];
-  admin.post(`${C}/news`, act(async (id, b, by) => { await editableDay(id, b.day); const f = await newsFields(id, b); await db.tx(async () => { await clearAlloc(id, b.day); await db.run('INSERT INTO news(comp_id,day,headline,content,asset_id,class_id) VALUES(?,?,?,?,?,?)', id, b.day, ...f); await engine.audit(id, by, 'news_created', { day: b.day, headline: f[0] }); }); }));
+  admin.post(`${C}/news`, step('Add news card', async (id, b, by) => { await editableDay(id, b.day); const f = await newsFields(id, b); await db.tx(async () => { await clearAlloc(id, b.day); await db.run('INSERT INTO news(comp_id,day,headline,content,asset_id,class_id) VALUES(?,?,?,?,?,?)', id, b.day, ...f); await engine.audit(id, by, 'news_created', { day: b.day, headline: f[0] }); }); }));
   const cardIn = async (id, nid) => { const n = await db.get('SELECT * FROM news WHERE id = ? AND comp_id = ?', intId(nid), id); if (!n) throw new HttpError(404, 'News card not found.'); await editableDay(id, n.day); return n; };
-  admin.patch(`${C}/news/:nid`, act(async (id, b, by, req) => { const n = await cardIn(id, req.params.nid), f = await newsFields(id, b); await db.run('UPDATE news SET headline=?, content=?, asset_id=?, class_id=? WHERE id=?', ...f, n.id); await engine.audit(id, by, 'news_edited', { newsId: n.id, headline: f[0] }); }));
-  admin.delete(`${C}/news/:nid`, act(async (id, _b, by, req) => { const n = await cardIn(id, req.params.nid); await db.tx(async () => { await clearAlloc(id, n.day); await db.run('DELETE FROM news WHERE id = ?', n.id); await engine.audit(id, by, 'news_deleted', { day: n.day, headline: n.headline }); }); }));
-  admin.post(`${C}/news/import`, upload, act(async (id, _b, by, req) => {
+  admin.patch(`${C}/news/:nid`, step('Edit news card', async (id, b, by, req) => { const n = await cardIn(id, req.params.nid), f = await newsFields(id, b); await db.run('UPDATE news SET headline=?, content=?, asset_id=?, class_id=? WHERE id=?', ...f, n.id); await engine.audit(id, by, 'news_edited', { newsId: n.id, headline: f[0] }); }));
+  admin.delete(`${C}/news/:nid`, step('Delete news card', async (id, _b, by, req) => { const n = await cardIn(id, req.params.nid); await db.tx(async () => { await clearAlloc(id, n.day); await db.run('DELETE FROM news WHERE id = ?', n.id); await engine.audit(id, by, 'news_deleted', { day: n.day, headline: n.headline }); }); }));
+  admin.post(`${C}/news/import`, upload, step('Import news', async (id, _b, by, req) => {
     const rows = await table(req);
     return await db.tx(async () => {
       for (const r of rows) {
@@ -357,9 +362,9 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
       return { created: rows.length };
     });
   }));
-  admin.post(`${C}/news/allocate`, act(async (id, b, by) => { const c = await editableDay(id, b.day); await db.tx(async () => { await engine.ensureAllocation(c, b.day, { regenerate: true }); await engine.audit(id, by, 'news_allocated', { day: b.day }); }); }));
+  admin.post(`${C}/news/allocate`, step('Deal news again', async (id, b, by) => { const c = await editableDay(id, b.day); await db.tx(async () => { await engine.ensureAllocation(c, b.day, { regenerate: true }); await engine.audit(id, by, 'news_allocated', { day: b.day }); }); }));
 
-  admin.post(`${C}/news/extra`, act(async (id, b, by) => {
+  admin.post(`${C}/news/extra`, step('Give extra news', async (id, b, by) => {
     if (!Array.isArray(b.teams)) return engine.sendExtraNews(id, b, by);
     if (!b.teams.length || b.teams.length > 200 || new Set(b.teams.map((t) => t?.teamId)).size !== b.teams.length) throw new HttpError(400, 'Choose at least one team.');
     let sent = 0; for (const t of b.teams) sent += (await engine.sendExtraNews(id, { teamId: t.teamId, count: t.count, day: b.day }, by)).sent; // all or none

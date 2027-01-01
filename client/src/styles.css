@@ -81,3 +81,5 @@ dialog { background: var(--panel); color: var(--text); border: 1px solid var(--l
   .limits th, .limits td { padding: 6px 4px; font-size: 12px; } .limits .tag { font-size: 11px; padding: 0 4px; margin: 0; }
   input, select, textarea { font-size: 16px; }
 }
+
+.back { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 14px; } .back small { color: var(--muted); }

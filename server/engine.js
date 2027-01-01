@@ -65,6 +65,7 @@ export function allocateNews(teamIds, cardIds, k, existing = {}, rnd = (n) => cr
 }
 
 export function createEngine(db, { now = Date.now } = {}) {
+  let recorded = (_id, _actor, _label, fn) => fn();
   /** Every organiser action and phase change passes through here, which is also what tells browsers to refetch. */
   async function audit(compId, actor, type, detail = {}) {
     await db.run('INSERT INTO audit(comp_id,at,actor,type,detail) VALUES(?,?,?,?,?)', compId, now(), actor, type, JSON.stringify(detail));
@@ -505,7 +506,7 @@ export function createEngine(db, { now = Date.now } = {}) {
         await db.tx(async () => {
           // Dozens of browsers arrive at zero together; one moves the clock and the rest carry on.
           const mine = await db.get(`SELECT id FROM competitions WHERE id=? AND status='running' AND day=? AND phase=? FOR UPDATE SKIP LOCKED`, id, c.day, c.phase);
-          if (mine) await advance(id, { day: c.day, phase: c.phase }, 'system');
+          if (mine) await recorded(id, 'system', 'Clock step', () => advance(id, { day: c.day, phase: c.phase }, 'system'));
         });
       } catch (e) {
         if (e.status === 409) return;
@@ -723,7 +724,7 @@ export function createEngine(db, { now = Date.now } = {}) {
     await db.tx(async () => {
       const c = await comp(id);
       if (c.mode !== 'sandbox') throw new HttpError(403, 'Only a sandbox competition can be reset.');
-      for (const t of ['news_alloc', 'news_releases', 'submissions', 'order_snapshots', 'executions', 'trades', 'snapshots', 'margin_events', 'capital_grants', 'capital_trades', 'adjustments', 'round_results', 'commentary']) await db.run(`DELETE FROM ${t} WHERE comp_id = ?`, id);
+      for (const t of ['news_alloc', 'news_releases', 'submissions', 'order_snapshots', 'executions', 'trades', 'snapshots', 'margin_events', 'capital_grants', 'capital_trades', 'adjustments', 'round_results', 'commentary', 'undo_points']) await db.run(`DELETE FROM ${t} WHERE comp_id = ?`, id);
       for (const t of ['positions', 'drafts']) await db.run(`DELETE FROM ${t} WHERE team_id IN (SELECT id FROM teams WHERE comp_id = ?)`, id);
       await db.run('UPDATE teams SET cash = 0, realised = 0, dues = 0 WHERE comp_id = ?', id);
       await db.run(`UPDATE competitions SET status='setup', day=0, phase=NULL, phase_ends_at=NULL, remaining_ms=NULL, closed_day=0, released_day=0, locked_day=0, unlocked_day=0, prices_locked=0 WHERE id=?`, id);
@@ -735,7 +736,9 @@ export function createEngine(db, { now = Date.now } = {}) {
 
   return {
     note, planClose, previewSettlement, settleDay, releaseResults, lockRound, setRound, setGrants, setUnlocked, roundData, writeCommentary, roundBegun, grantOf,
-    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, sendExtraNews, preflight, pricesOutsideLimit, leaderboard, openStage, lockedPicks,
+    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, sendExtraNews, preflight, pricesOutsideLimit, leaderboard, openStage, lockedPicks, refreshSnapshot,
+    /** Set by the app: wraps a step of the clock so that it can be taken back. */
+    onStep: (wrap) => { recorded = wrap; },
     start, pause, resume, advance, settle, adjustTime, updateConfig, saveDraft, submit, adminTrade, adminCash, adminSquareOff,
     createCompetition, cloneCompetition, resetSandbox,
   };
