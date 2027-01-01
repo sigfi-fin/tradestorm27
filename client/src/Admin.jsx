@@ -42,6 +42,7 @@ function Console({ id, me, picker, onSignOut, reload }) {
       <Tabs tabs={tabs} value={tab} onChange={setTab} />
       <main className="page">
         {breached.length > 0 && <div className="banner alarm" role="alert"><strong>Margin breach</strong><span>{breached.map((t) => t.name).join(', ')}</span><button type="button" onClick={() => setTeam(breached[0].id)}>Review</button></div>}
+        <Back u={s.undo} post={post} />
         <View {...ctx} />
       </main>
       {creds && <Credentials list={creds} onClose={() => setCreds(null)} />}
@@ -50,6 +51,14 @@ function Console({ id, me, picker, onSignOut, reload }) {
   );
 }
 
+/** Takes back the organisers' latest step, then the one before it, and so on. Teams never see this. */
+function Back({ u, post }) {
+  const [open, setOpen] = useState(false), [done, setDone] = useState(null);
+  if (!u && !done) return null;
+  return <div className="back">{u && <><button type="button" onClick={() => { setDone(null); setOpen(true); }}>↶ Back</button><span>Last step: <strong>{u.label}</strong> <small>{u.actor === 'system' ? 'by the clock, ' : ''}{time(u.at)}</small></span></>}{done && <span className="up" role="status">Taken back: {done}</span>}
+    {open && u && <Modal title="Take back this step?" onClose={() => setOpen(false)}><p className="strong">{u.label}</p>{u.notes.length > 0 ? <ul className="msgs">{u.notes.map((n) => <li key={n}>{n}</li>)}</ul> : <p>Everything this step changed goes back to how it was.</p>}
+      <div className="row"><Act key={u.id} className="primary big" run={() => post('/undo', { id: u.id })} onDone={(r) => { setOpen(false); setDone(r.label); }}>Take it back</Act><button type="button" className="big" onClick={() => setOpen(false)}>Cancel</button></div><p className="muted small">Press Back again afterwards to take back the step before it.</p></Modal>}</div>;
+}
 function Control({ A, s, c, post, setTeam }) {
   const active = s.teams.filter((t) => t.active), started = c.status !== 'setup', going = c.status === 'running' || c.status === 'paused';
   const at = c.phase ? PHASE_INDEX[c.phase] : -1, stage = at >= PHASE_INDEX.INTENT_LOCKED ? 'final' : 'initial';

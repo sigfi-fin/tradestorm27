@@ -28,6 +28,7 @@ The large blue button always performs the next step. In automatic mode the steps
 | Close market | New prices, valuations, margin checks and the day's snapshot |
 
 - **Pause** freezes the clock for everyone. **Resume** continues from the same second.
+- **Back**, under the tabs on every organiser screen, takes back the last step and names it first. Press it again for the step before. Going back to an earlier phase pauses the clock with at least a minute left: press **Resume** when ready. Orders already submitted in the reopened window are kept. Teams never see the button, but they may have read news, Order Books or results that you take back. The last 40 steps are kept. Pause, time changes, projector actions and commentary have their own controls, and resetting a sandbox or creating a competition or organiser cannot be taken back.
 - **+1 min** and its neighbours change the current phase only. In manual mode the timer is only a guide: an order window stays open after zero, until you press the button that closes it.
 - A step set to 0 seconds passes straight through in automatic mode.
 
@@ -86,7 +87,7 @@ Choose a round with the buttons at the top. Everything below belongs to that rou
 1. Press **Open projector screen** and drag that window to the projector. Press F11 for full screen. The link needs no sign-in, so do not share it.
 2. Choose the round and press **Use round**.
 3. Reveal cards one at a time, or place by place. The small preview shows exactly what the audience sees. Nothing else is ever sent to the projector.
-4. **Freeze the screen** lets you prepare changes and show them together. **Waiting screen**, announcements, the price ticker and animations have their own buttons.
+4. **Freeze the screen** lets you prepare changes and show them together. **Waiting screen**, announcements (including **Round 1**, **2** and **3**, which say only that the round is starting), the price ticker and animations have their own buttons.
 5. Commentary is written from the round's results. Edit, delete or add lines, tick the ones you want and reveal them.
 
 ## Watch

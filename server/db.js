@@ -94,6 +94,16 @@ const V3 = `${mergeClassesSql('TRUE')}
 UPDATE ts_meta SET version = 3;
 `;
 
+// Version 4: restore points for the organisers' Back button. Live records still cannot be deleted in any other way.
+const V4 = `
+CREATE TABLE IF NOT EXISTS undo_points(${ID}, ${COMP}, at BIGINT NOT NULL, actor TEXT NOT NULL, label TEXT NOT NULL, left_ms BIGINT, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS undo_ix ON undo_points(comp_id, id);
+ALTER TABLE undo_points ENABLE ROW LEVEL SECURITY;
+CREATE OR REPLACE FUNCTION ts_keep_live() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+  IF COALESCE(current_setting('ts.undo', true), '') <> 'on' AND (SELECT mode FROM competitions WHERE id = OLD.comp_id) = 'live' THEN RAISE EXCEPTION 'live records cannot be deleted'; END IF; RETURN OLD; END $$;
+UPDATE ts_meta SET version = 4;
+`;
+
 async function connect({ url, dir }) {
   if (url) {
     const { default: pg } = await import('pg');
@@ -145,9 +155,9 @@ export async function openDb(opts = {}) {
     close: () => conn.close(),
   };
   const ready = `SELECT to_regclass('ts_meta') IS NOT NULL AS ok`, version = async (q) => ((await q(ready)).rows[0].ok ? (await q('SELECT version FROM ts_meta')).rows[0].version : 0);
-  if ((await version((q) => conn.query(q))) < 3) await conn.tx(async (c) => {
+  if ((await version((q) => conn.query(q))) < 4) await conn.tx(async (c) => {
     await c.query('SELECT pg_advisory_xact_lock(727001)'); // two cold starts must not both change the schema
-    const at = await version((q) => c.query(q)), sql = (at < 1 ? SCHEMA + GUARDS : '') + (at < 2 ? UPGRADE : '') + (at < 3 ? V3 : '');
+    const at = await version((q) => c.query(q)), sql = (at < 1 ? SCHEMA + GUARDS : '') + (at < 2 ? UPGRADE : '') + (at < 3 ? V3 : '') + (at < 4 ? V4 : '');
     if (sql) await (c.exec ? c.exec(sql) : c.query(sql));
   });
   return db;

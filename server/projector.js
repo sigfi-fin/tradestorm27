@@ -59,7 +59,10 @@ export function createProjector(db, engine, { now = Date.now } = {}) {
         if (!Array.isArray(b.ids) || !b.ids.length || b.ids.some((x) => !ids.includes(x))) bad('Choose at least one line.');
         s.lines[day] = b.ids; s.focus = 'commentary'; s.mode = 'cards'; detail.lines = b.ids.length;
       } else if (b.op === 'announce') {
-        if (b.preset) {
+        if (b.round !== undefined) { // only that a round begins: its special rule keeps its own announcement
+          if (!Number.isInteger(b.round) || b.round < 1 || b.round > Math.min(3, c.config.days)) bad('Only rounds 1 to 3 have this announcement.');
+          s.announce = { style: 'round', title: `ROUND ${b.round}`, lines: ['Get ready to trade.'] }; play(s, 'round');
+        } else if (b.preset) {
           const p = PRESETS[b.preset]; if (!p) bad('Unknown announcement.');
           if (b.preset === 'finale' && (!c.unlocked_day || roundOf(c.config, c.unlocked_day).mechanic !== 'finale')) throw new HttpError(409, 'Switch the rule on first, so the screen never announces it early.');
           s.announce = p; play(s, { shock: 'crash', multiplier: 'double' }[b.preset] ?? 'card');
@@ -118,5 +121,11 @@ export function createProjector(db, engine, { now = Date.now } = {}) {
     const { sound, cue } = { ...FRESH, ...J(r.state) };
     return { rev: r.rev, ...J(r.frame), audio: { ...sound, round: r.day, cue: { id: cue.id, name: cue.name, late: now() - cue.at > CUE_MS } } };
   }
-  return { act, view, commentary, frameFor };
+  /** After a settlement is taken back: nothing of that round may stay on screen, frozen or not. */
+  async function forget(id, closedDay) {
+    const r = await row(id), s = structuredClone(r.state); for (const k of ['shown', 'lines']) for (const d of Object.keys(s[k])) if (Number(d) > closedDay) delete s[k][d];
+    if (s.day > closedDay) Object.assign(s, { day: 0, mode: 'waiting', focus: null, ticker: 0 });
+    await db.run('UPDATE projector SET state = ?, frame = ?, rev = rev + 1 WHERE comp_id = ?', JSON.stringify(s), JSON.stringify(s.day ? r.frame : { mode: 'waiting', animate: s.animate }), id);
+  }
+  return { act, view, commentary, frameFor, forget };
 }

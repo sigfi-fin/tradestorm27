@@ -38,4 +38,5 @@ Do this in a sandbox on the real address.
 7. Pause and resume. Every timer should freeze and continue together.
 8. Preview and confirm the settlement, reveal a card on the projector, release the results, and compare one team's value with your own spreadsheet.
 9. Download the Excel workbook and a backup.
-10. Reset the sandbox.
+10. Close initial orders before one team has submitted, press **Back**, then **Resume**, and let that team submit.
+11. Reset the sandbox.
