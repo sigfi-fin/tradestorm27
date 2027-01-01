@@ -106,3 +106,12 @@ If a team loses its password, use Reset password under Teams for a new generated
 ## Finish
 
 After the last close press Finish competition. Under Exports, download the Excel workbook: rankings, daily portfolios, class allocations and everything needed for bonus points. Then download a backup.
+
+## Attacks between rounds
+
+After you release a round's results, its best three teams each choose one team on their own screens. The team they choose gets one news card in the next round instead of its usual hand, however many teams attack it. The best three are the three best results of that round, even if they are losses; equal results share a place, so a tie for third lets more than three teams attack. They may attack each other, and each team chooses once.
+
+- Choosing is open from the release until the next round's news goes out. **Market control** shows who has chosen; you can choose, change or clear a choice there.
+- The target is told when the news goes out. **Market Pulse** has **Who Attacks Whom**, **Teams Under Attack** and an **ATTACK** announcement for the projector. If a team chooses after you revealed a card, press **Update the screen**.
+- There are no attacks after the last round. Taking back a settlement with **Back** clears the choices made after it.
+

@@ -6,13 +6,13 @@ import { Stage } from './Projector.jsx';
 import { Act, Empty, Form, Modal, Panel } from './ui.jsx';
 
 const ORD = ['', 'first', 'second', 'third'];
-const SECTIONS = [[1, 'Market Heat Map'], [2, 'Position Movers'], [3, 'Overall Team Movers'], [4, 'Round Highlights']];
+const SECTIONS = [[1, 'Market Heat Map'], [2, 'Position Movers'], [3, 'Overall Team Movers'], [4, 'Round Highlights'], [5, 'Attacks for the Next Round']];
 const SOUNDS = [['card', 'Event card'], ['up', 'Positive shock'], ['down', 'Negative shock'], ['crash', 'Market crash'], ['double', 'Double Down'], ['round', 'Round change']];
 export default function Pulse({ A, s, c, post }) {
   const [pick, setPick] = useState(null), day = pick ?? c.closedDay, p = useFetch(`${A}/pulse${day ? `?day=${day}` : ''}`, s.version), [custom, setCustom] = useState(false);
   if (!p) return <Empty>Loading Market Pulse…</Empty>;
   const st = p.state, act = (op, x = {}) => post('/projector', { op, ...x }), link = `${window.location.origin}/projector#${p.key}`, mine = st.day === day, shown = st.shown[day] ?? {};
-  const rounds = Array.from({ length: c.days }, (_, i) => i + 1), presets = p.presets.filter((x) => s.rounds.some((r) => r.mechanic === x.key && (r.mechanic !== 'finale' || r.switch.on)));
+  const rounds = Array.from({ length: c.days }, (_, i) => i + 1), presets = p.presets.filter((x) => x.key === 'attack' || s.rounds.some((r) => r.mechanic === x.key && (r.mechanic !== 'finale' || r.switch.on)));
   return <>
     <div className="pulse-head"><h1>TRADE STORM: MARKET PULSE<small>Only organisers see this page. The projector shows only what you reveal.</small></h1>
       {c.closedDay > 0 && <div className="seg" role="group" aria-label="Round">{rounds.map((d) => <button key={d} type="button" disabled={d > c.closedDay} title={d > c.closedDay ? 'Not settled yet' : undefined} aria-pressed={d === day} onClick={() => setPick(d)}>Round {d}</button>)}</div>}</div>
@@ -29,7 +29,7 @@ export default function Pulse({ A, s, c, post }) {
     <Sounds sound={st.sound} act={act} />
     {p.data && p.data.day !== day ? <Empty>Loading round {day}…</Empty> : !p.data ? <Panel title="Results"><Empty>Results appear here once you have settled the first round.</Empty></Panel> : <>
       {!mine && <div className="banner go"><strong>Round {day} is not on the projector</strong><span>{st.day ? `It is set to round ${st.day}.` : 'No round is set yet.'} Nothing is revealed by switching.</span><Act className="primary" run={async () => { await act('day', { day }); }}>Use round {day}</Act></div>}
-      {SECTIONS.map(([n, title]) => <section key={n} className="pulse-part" aria-label={title}>{n > 1 && <h2>{title}</h2>}<div className="pulse-grid">{p.data.cards.filter((x) => x.section === n).map((x) => <PulseCard key={x.key} x={x} {...{ st, shown, mine, act }} />)}</div></section>)}
+      {SECTIONS.filter(([n]) => n < 5 || p.data.cards.some((x) => x.section === n)).map(([n, title]) => <section key={n} className="pulse-part" aria-label={title}>{n > 1 && <h2>{title}</h2>}<div className="pulse-grid">{p.data.cards.filter((x) => x.section === n).map((x) => <PulseCard key={x.key} x={x} {...{ st, shown, mine, act }} />)}</div></section>)}
       <details className="pulse-more"><summary>More cards for the projector</summary><div className="pulse-grid">{p.data.cards.filter((x) => !x.section).map((x) => <PulseCard key={x.key} x={x} {...{ st, shown, mine, act }} />)}</div></details>
       <Commentary key={day + p.commentary.map((l) => l.id).join()} day={day} lines={p.commentary} live={st.lines[day] ?? []} mine={mine} act={act} post={post} />
     </>}
@@ -41,7 +41,7 @@ function PulseCard({ x, st, shown, mine, act }) {
   const n = shown[x.key] ?? 0, all = x.rows ? x.show : x.kind === 'asset' && !x.asset ? 0 : 1, next = all - n;
   return <section className={`panel pulse-card t-${x.tone} ${['board', 'heat'].includes(x.kind) || x.key === 'privilege' ? 'wide' : ''}`}>
     <header><h2>{x.title}</h2><div className="row">{n > 0 && <span className="on">{x.rows && n < all ? `${n} of ${all} on screen` : 'Revealed'}</span>}
-      {all === 0 ? <span className="muted small">Nothing to reveal</span> : <>{n < all && <Act className="primary" disabled={!mine} run={() => act('reveal', { card: x.key })}>{x.rows ? (ORD[next] && !x.whole ? `Reveal ${ORD[next]} place` : `Reveal next (${next} left)`) : 'Reveal'}</Act>}{x.rows && n < all && all > 1 && <Act disabled={!mine} run={() => act('reveal', { card: x.key, all: true })}>Reveal all</Act>}{n > 0 && st.focus !== x.key && <Act disabled={!mine} run={() => act('focus', { card: x.key })}>Show</Act>}{n > 0 && <Act disabled={!mine} run={() => act('hide', { card: x.key })}>Hide</Act>}</>}</div></header>
+      {all === 0 ? <span className="muted small">Nothing to reveal</span> : <>{n < all && <Act className="primary" disabled={!mine} run={() => act('reveal', { card: x.key })}>{x.rows ? (ORD[next] && !x.whole ? `Reveal ${ORD[next]} place` : `Reveal next (${next} left)`) : 'Reveal'}</Act>}{x.rows && n < all && all > 1 && <Act disabled={!mine} run={() => act('reveal', { card: x.key, all: true })}>Reveal all</Act>}{n > 0 && (st.focus !== x.key || x.section === 5) && <Act disabled={!mine} run={() => act('focus', { card: x.key })}>{st.focus === x.key ? 'Update the screen' : 'Show'}</Act>}{n > 0 && <Act disabled={!mine} run={() => act('hide', { card: x.key })}>Hide</Act>}</>}</div></header>
     <div className="body"><div className="scroll-x"><CardBody card={x} limit={x.rows && !x.whole ? x.show : undefined} /></div></div></section>;
 }
 /** Sound effects play on the projector screen only, once, when something is revealed. */

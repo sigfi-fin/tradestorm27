@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS projector(comp_id INTEGER PRIMARY KEY REFERENCES comp
 `;
 const names = (sql) => [...sql.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
 const V1_TABLES = names(SCHEMA);
-export const TABLES = [...V1_TABLES, ...names(V2)];
+export const TABLES = [...V1_TABLES, ...names(V2), 'attacks'];
 const each = (list, fn) => list.map(fn).join('\n');
 const GUARDS = `
 CREATE OR REPLACE FUNCTION ts_immutable() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '% is immutable', TG_TABLE_NAME; END $$;
@@ -102,6 +102,14 @@ ALTER TABLE undo_points ENABLE ROW LEVEL SECURITY;
 CREATE OR REPLACE FUNCTION ts_keep_live() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
   IF COALESCE(current_setting('ts.undo', true), '') <> 'on' AND (SELECT mode FROM competitions WHERE id = OLD.comp_id) = 'live' THEN RAISE EXCEPTION 'live records cannot be deleted'; END IF; RETURN OLD; END $$;
 UPDATE ts_meta SET version = 4;
+`;
+
+// Version 5: after a round, its best three teams each choose one team that gets a single news card in the next round.
+const V5 = `
+CREATE TABLE IF NOT EXISTS attacks(${COMP}, ${TEAM}, day INTEGER NOT NULL, target_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE, at BIGINT NOT NULL, actor TEXT NOT NULL, PRIMARY KEY(team_id, day), CHECK(team_id <> target_id));
+CREATE INDEX IF NOT EXISTS attacks_ix ON attacks(target_id, day);
+ALTER TABLE attacks ENABLE ROW LEVEL SECURITY;
+UPDATE ts_meta SET version = 5;
 `;
 
 async function connect({ url, dir }) {
@@ -155,9 +163,9 @@ export async function openDb(opts = {}) {
     close: () => conn.close(),
   };
   const ready = `SELECT to_regclass('ts_meta') IS NOT NULL AS ok`, version = async (q) => ((await q(ready)).rows[0].ok ? (await q('SELECT version FROM ts_meta')).rows[0].version : 0);
-  if ((await version((q) => conn.query(q))) < 4) await conn.tx(async (c) => {
+  if ((await version((q) => conn.query(q))) < 5) await conn.tx(async (c) => {
     await c.query('SELECT pg_advisory_xact_lock(727001)'); // two cold starts must not both change the schema
-    const at = await version((q) => c.query(q)), sql = (at < 1 ? SCHEMA + GUARDS : '') + (at < 2 ? UPGRADE : '') + (at < 3 ? V3 : '') + (at < 4 ? V4 : '');
+    const at = await version((q) => c.query(q)), sql = (at < 1 ? SCHEMA + GUARDS : '') + (at < 2 ? UPGRADE : '') + (at < 3 ? V3 : '') + (at < 4 ? V4 : '') + (at < 5 ? V5 : '');
     if (sql) await (c.exec ? c.exec(sql) : c.query(sql));
   });
   return db;

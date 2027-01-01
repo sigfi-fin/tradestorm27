@@ -96,6 +96,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   team.get('/state', async (req, res) => { await engine.settle(req.user.compId); res.json(await views.teamView(req.user)); });
   team.put('/draft', async (req, res) => res.json(await engine.saveDraft(req.user.id, req.body ?? {})));
   team.post('/submit', async (req, res) => { await engine.settle(req.user.compId); res.json(await engine.submit(req.user.id, req.body ?? {}, req.user.username)); });
+  team.post('/attack', async (req, res) => { await engine.settle(req.user.compId); const b = req.body ?? {}; await engine.setAttack(req.user.compId, { day: b.day, teamId: req.user.id, targetId: b.targetId }, req.user.username, true); res.json({ ok: true }); });
   app.use('/api/team', team);
 
   // ---------- admin ----------
@@ -169,6 +170,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   admin.get(`${C}/pulse`, async (req, res) => res.json(await projector.view(intId(req.params.id), req.query.day ? intId(req.query.day) : 0)));
   admin.post(`${C}/projector`, act(async (id, b, by) => await projector.act(id, b, by)));
   admin.post(`${C}/commentary`, act(async (id, b, by) => await projector.commentary(id, b, by)));
+  admin.post(`${C}/attacks`, act(async (id, b, by) => await engine.setAttack(id, { day: b.day, teamId: b.teamId, targetId: b.targetId }, by)));
   admin.post(`${C}/undo`, act(async (id, b, by) => await undo.back(id, b.id, by)));
   admin.post(`${C}/pause`, act(async (id, _b, by) => await engine.pause(id, by)));
   admin.post(`${C}/resume`, act(async (id, _b, by) => await engine.resume(id, by)));

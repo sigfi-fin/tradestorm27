@@ -170,6 +170,35 @@ export function createEngine(db, { now = Date.now } = {}) {
     });
   }
 
+  // ---------- attacks ----------
+  /**
+   * The attacks that follow a settled round. Its three best results attack, even when they are losses; equal results
+   * share a place. Choosing is open from the release of the results until the next round's news goes out.
+   */
+  async function attackRound(c, day = c.closed_day) {
+    if (day < 1 || day >= c.config.days || day > c.closed_day) return null;
+    const list = (await db.all('SELECT t.id, t.name, r.data FROM round_results r JOIN teams t ON t.id = r.team_id WHERE r.comp_id = ? AND r.day = ? AND t.active = 1 ORDER BY t.id', c.id, day)).map((r) => ({ teamId: r.id, team: r.name, total: JSON.parse(r.data).net })).sort((a, b) => b.total - a.total);
+    list.forEach((r, i) => { r.place = i && list[i - 1].total === r.total ? list[i - 1].place : i + 1; });
+    const made = await db.all('SELECT a.team_id, a.target_id, t.name FROM attacks a JOIN teams t ON t.id = a.target_id WHERE a.comp_id = ? AND a.day = ?', c.id, day), of = Object.fromEntries(made.map((m) => [m.team_id, m]));
+    const before = (c.day === day && c.phase === 'MARKET_CLOSE') || (c.day === day + 1 && c.phase === 'DAY_BEGIN');
+    return { day, released: c.released_day >= day, open: before && c.released_day >= day && ['running', 'paused'].includes(c.status), rows: list.filter((r) => r.place <= 3).map((r) => ({ ...r, targetId: of[r.teamId]?.target_id ?? null, target: of[r.teamId]?.name ?? null })) };
+  }
+  /** A team chooses once. Organisers can choose for a team, change a choice or clear it (targetId null) while choosing is open. */
+  async function setAttack(id, { day, teamId, targetId }, actor, own = false) {
+    return db.tx(async () => {
+      const c = await comp(id), a = Number.isInteger(day) ? await attackRound(c, day) : null;
+      if (!a?.open) conflict(a && !a.released ? 'Release the results of this round first.' : 'Attacks for this round are closed.');
+      const from = a.rows.find((r) => r.teamId === teamId); if (!from) throw new HttpError(403, 'Only the best three teams of the round can attack.');
+      if (targetId === null && !own) { await db.run('DELETE FROM attacks WHERE team_id = ? AND day = ?', teamId, day); await audit(id, actor, 'attack_cleared', { day, team: from.team }); return; }
+      const t = await db.get('SELECT id, name FROM teams WHERE id = ? AND comp_id = ? AND active = 1', Number.isInteger(targetId) ? targetId : 0, id);
+      if (!t) bad('Choose a team to attack.'); if (t.id === teamId) bad('A team cannot attack itself.');
+      if (from.targetId === t.id) return;
+      if (own && from.targetId) conflict(`Your team has already attacked ${from.target}.`);
+      await db.run('INSERT INTO attacks VALUES(?,?,?,?,?,?) ON CONFLICT(team_id, day) DO UPDATE SET target_id = excluded.target_id, at = excluded.at, actor = excluded.actor', id, teamId, day, t.id, now(), actor);
+      await audit(id, actor, 'team_attacked', { day, team: from.team, target: t.name });
+    });
+  }
+
   // ---------- readiness ----------
   async function pricesOutsideLimit(c, assetId, onlyDays) {
     const by = {};
@@ -406,6 +435,7 @@ export function createEngine(db, { now = Date.now } = {}) {
       results: Object.fromEntries((await rows('SELECT team_id, data FROM round_results WHERE comp_id = ? AND day = ?')).map((r) => [r.team_id, JSON.parse(r.data)])),
       now: Object.fromEntries(snaps.filter((s) => s.day === day).map((s) => [s.teamId, { ...JSON.parse(s.data), rank: s.rank }])), prev: Object.fromEntries(snaps.filter((s) => s.day === day - 1).map((s) => [s.teamId, { ...JSON.parse(s.data), rank: s.rank }])),
       orders: (await rows('SELECT team_id AS "teamId", stage, orders FROM order_snapshots WHERE comp_id = ? AND day = ?')).map((o) => ({ ...o, orders: JSON.parse(o.orders) })),
+      attacks: (await attackRound(c, day))?.rows ?? [],
       grants: await rows('SELECT team_id AS "teamId", amount FROM capital_grants WHERE comp_id = ? AND day = ? AND active = 1'),
     });
   }
@@ -724,7 +754,7 @@ export function createEngine(db, { now = Date.now } = {}) {
     await db.tx(async () => {
       const c = await comp(id);
       if (c.mode !== 'sandbox') throw new HttpError(403, 'Only a sandbox competition can be reset.');
-      for (const t of ['news_alloc', 'news_releases', 'submissions', 'order_snapshots', 'executions', 'trades', 'snapshots', 'margin_events', 'capital_grants', 'capital_trades', 'adjustments', 'round_results', 'commentary', 'undo_points']) await db.run(`DELETE FROM ${t} WHERE comp_id = ?`, id);
+      for (const t of ['attacks', 'news_alloc', 'news_releases', 'submissions', 'order_snapshots', 'executions', 'trades', 'snapshots', 'margin_events', 'capital_grants', 'capital_trades', 'adjustments', 'round_results', 'commentary', 'undo_points']) await db.run(`DELETE FROM ${t} WHERE comp_id = ?`, id);
       for (const t of ['positions', 'drafts']) await db.run(`DELETE FROM ${t} WHERE team_id IN (SELECT id FROM teams WHERE comp_id = ?)`, id);
       await db.run('UPDATE teams SET cash = 0, realised = 0, dues = 0 WHERE comp_id = ?', id);
       await db.run(`UPDATE competitions SET status='setup', day=0, phase=NULL, phase_ends_at=NULL, remaining_ms=NULL, closed_day=0, released_day=0, locked_day=0, unlocked_day=0, prices_locked=0 WHERE id=?`, id);
@@ -736,7 +766,7 @@ export function createEngine(db, { now = Date.now } = {}) {
 
   return {
     note, planClose, previewSettlement, settleDay, releaseResults, lockRound, setRound, setGrants, setUnlocked, roundData, writeCommentary, roundBegun, grantOf,
-    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, sendExtraNews, preflight, pricesOutsideLimit, leaderboard, openStage, lockedPicks, refreshSnapshot,
+    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, attackRound, setAttack, ensureAllocation, sendExtraNews, preflight, pricesOutsideLimit, leaderboard, openStage, lockedPicks, refreshSnapshot,
     /** Set by the app: wraps a step of the clock so that it can be taken back. */
     onStep: (wrap) => { recorded = wrap; },
     start, pause, resume, advance, settle, adjustTime, updateConfig, saveDraft, submit, adminTrade, adminCash, adminSquareOff,

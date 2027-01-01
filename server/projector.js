@@ -50,7 +50,7 @@ export function createProjector(db, engine, { now = Date.now } = {}) {
         const card = (await engine.roundData(c, day)).cards.find((x) => x.key === b.card); if (!card) bad('Unknown card.');
         const all = card.rows ? card.show : 1; if (!all || (card.kind === 'asset' && !card.asset)) bad('This card has nothing to show in this round.');
         const shown = (s.shown[day] ??= {}); const had = shown[card.key] ?? 0; shown[card.key] = b.all || !card.rows ? all : Math.min(all, had + 1);
-        if (shown[card.key] > had) play(s, card.key === 'gainer' ? 'up' : card.key === 'loser' ? (card.tone === 'crash' ? 'crash' : 'down') : 'card');
+        if (shown[card.key] > had) play(s, card.key === 'gainer' ? 'up' : card.section === 5 ? 'down' : card.key === 'loser' ? (card.tone === 'crash' ? 'crash' : 'down') : 'card');
         s.focus = card.key; s.mode = 'cards'; Object.assign(detail, { card: card.title, rows: card.rows ? `${shown[card.key]} of ${all}` : undefined });
       } else if (b.op === 'focus') { settled(); if (!s.shown[day]?.[b.card] && b.card !== 'commentary') bad('Reveal the card first.'); s.focus = b.card; s.mode = 'cards'; detail.card = b.card; }
       else if (b.op === 'hide') { settled(); delete s.shown[day]?.[b.card]; if (b.card === 'commentary') s.lines[day] = []; if (s.focus === b.card) s.focus = null; detail.card = b.card; }
@@ -65,7 +65,7 @@ export function createProjector(db, engine, { now = Date.now } = {}) {
         } else if (b.preset) {
           const p = PRESETS[b.preset]; if (!p) bad('Unknown announcement.');
           if (b.preset === 'finale' && (!c.unlocked_day || roundOf(c.config, c.unlocked_day).mechanic !== 'finale')) throw new HttpError(409, 'Switch the rule on first, so the screen never announces it early.');
-          s.announce = p; play(s, { shock: 'crash', multiplier: 'double' }[b.preset] ?? 'card');
+          s.announce = p; play(s, { shock: 'crash', multiplier: 'double', attack: 'down' }[b.preset] ?? 'card');
         } else {
           const title = String(b.title ?? '').trim().slice(0, 80), text = String(b.text ?? '').trim().slice(0, 400); if (!title && !text) bad('Type an announcement.');
           s.announce = { style: 'plain', title, lines: text.split('\n').map((l) => l.trim()).filter(Boolean) }; play(s, 'card');

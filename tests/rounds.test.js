@@ -117,7 +117,7 @@ run('all seven rounds, with every privilege, reconcile', 4, { unconfirmedPolicy:
   // Market Pulse: every figure comes from that round's settlement records alone.
   for (let day = 1; day <= 7; day++) {
     const { cards } = (await x.read(`/pulse?day=${day}`)).data, card = (k) => cards.find((z) => z.key === k), rs = act.results.filter((z) => z.day === day);
-    assert.deepEqual(cards.filter((z) => z.section).map((z) => `${z.section}${z.key}`), ['1market', '2posUp', '2posDown', '3roundWinners', '3roundLosers', '4hiUp', '4hiDown']);
+    assert.deepEqual(cards.filter((z) => z.section && z.section < 5).map((z) => `${z.section}${z.key}`), ['1market', '2posUp', '2posDown', '3roundWinners', '3roundLosers', '4hiUp', '4hiDown']);
     assert.deepEqual(card('roundWinners').rows.map((r) => r.total), rs.map((r) => r.net).filter((n) => n > 0).sort((p, q) => q - p)); for (const k of ['posUp', 'posDown', 'hiUp', 'hiDown']) assert.ok(card(k).show <= 3);
     for (const r of [...card('posUp').rows, ...card('posDown').rows]) { const own = rs.find((z) => z.teamId === r.teamId); assert.ok(r.capital ? own.fund.some((f) => f.pnl === r.total) : own.rows.some((z) => S(x, r.symbol) === z.assetId && z.side === r.side && z.pnl + z.adjust === r.total)); }
   }

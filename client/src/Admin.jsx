@@ -84,6 +84,7 @@ function Control({ A, s, c, post, setTeam }) {
         </div>
         <ol className="steps">{PHASES.map((p, i) => <li key={p.key} className={i < at ? 'done' : i === at ? 'at' : ''}><b>{p.action}</b><span>{p.sim}</span><span>{c.config.manualResults && i >= PHASE_INDEX.MARKET_OPEN ? 'Waits for you' : c.config.durations[p.key] ? `${c.config.durations[p.key]} s` : c.config.autoAdvance ? 'Passes straight through' : 'No limit'}</span></li>)}</ol>
       </Panel>}
+      {going && <Attacks s={s} post={post} />}
       <CapitalPrompt s={s} c={c} post={post} />
       {going && <ExtraNews A={A} s={s} c={c} post={post} />}
       {c.status === 'finished' && <Panel title="Final result"><Podium rows={s.leaderboard} detail={(r) => <>{inr(r.equity)} <em className={tone(r.cumReturn)}>{ret(r.cumReturn)}</em></>} /><p>The winner is <strong>{s.leaderboard.filter((r) => r.rank === 1).map((r) => r.name).join(' and ')}</strong>. Full results are under Exports.</p></Panel>}
@@ -91,6 +92,18 @@ function Control({ A, s, c, post, setTeam }) {
       <Panel title="Team activity" flush><table className="grid"><thead><tr><th>Team</th><th>Connection</th><th>Order Book</th><th>Final orders</th><th>Last sign-in</th></tr></thead><tbody>{s.teams.map((t) => <tr key={t.id} className={t.active ? '' : 'dim'}><th><button type="button" className="textlink" onClick={() => setTeam(t.id)}>{t.name}</button></th><td><span className={`pill ${t.online ? 'on' : 'off'}`}>{!t.active ? 'Disabled' : t.online ? 'Connected' : 'Offline'}</span></td><td>{t.initial ? `Received ${time(t.initial.at)}` : <span className="muted">Pending</span>}</td><td>{t.final ? `Confirmed ${time(t.final.at)}` : <span className="muted">Pending</span>}</td><td>{dateTime(t.lastLogin)}</td></tr>)}</tbody></table>{!s.teams.length && <Empty>No teams yet. Add them under Teams.</Empty>}</Panel>
     </>
   );
+}
+/** Who attacks whom after the latest settled round. Teams choose on their own screens; organisers can step in until the news goes out. */
+function Attacks({ s, post }) {
+  const a = s.attacks; if (!a) return null;
+  const left = a.rows.filter((r) => !r.targetId).length, names = s.teams.filter((t) => t.active);
+  return <Panel flush title={`Attacks after Round ${a.day}`} actions={<span className="muted">{!a.released ? 'Opens when you release the results' : a.open ? (left ? `${left} still to choose` : 'All chosen') : 'Closed'}</span>}>
+    <table className="grid"><thead><tr><th>Place</th><th className="l">Team</th><th>Round result</th><th className="l">Attacks</th></tr></thead><tbody>{a.rows.map((r) => <tr key={r.teamId}><th>{r.place}</th><td className="l">{r.team}</td><td className={tone(r.total)}>{signed(r.total)}</td><td className="l">{a.open ? <Target key={r.targetId} r={r} names={names} run={(targetId) => post('/attacks', { day: a.day, teamId: r.teamId, targetId })} /> : r.target ?? 'Nobody'}</td></tr>)}</tbody></table>
+    <p className="note">{a.open ? `Teams choose on their own screens until the Round ${a.day + 1} news goes out. You can also choose or change it here.` : `A team under attack gets one news card in Round ${a.day + 1}, however many teams attack it.`}</p></Panel>;
+}
+function Target({ r, names, run }) {
+  const [pick, setPick] = useState(r.targetId ?? '');
+  return <div className="row"><select aria-label={`Team attacked by ${r.team}`} value={pick} onChange={(e) => setPick(e.target.value)}><option value="">Not chosen</option>{names.filter((t) => t.id !== r.teamId).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>{String(pick) !== String(r.targetId ?? '') && <Act className="primary" run={() => run(Number(pick) || null)}>Save</Act>}</div>;
 }
 const WINNER = { portfolio_value: 'Highest portfolio value', realised_pnl: 'Highest realised P&L', risk_adjusted: 'Best risk-adjusted daily return' };
 function Leaderboard({ s, c, post }) {

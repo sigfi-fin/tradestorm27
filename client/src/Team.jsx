@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { MAX_QTY, SIDES, compareOrders, evaluateOrders, quantityLimits, sideRule, exposures, normaliseOrders, valuePortfolio } from '../../shared/calc.js';
 import { phaseInfo } from '../../shared/phases.js';
 import { api, useLive } from './api.js';
-import { AllocationBars, DayLine, Empty, Panel, PhaseRail, Podium, Stat, Tabs, Tag, TopBar, classColor } from './ui.jsx';
+import { Act, AllocationBars, DayLine, Empty, Panel, PhaseRail, Podium, Stat, Tabs, Tag, TopBar, classColor } from './ui.jsx';
 import { SIDE, inr, pct, price, qty, ret, signed, time, tone } from './format.js';
 
 const CLIENT = Math.random().toString(36).slice(2);
@@ -27,12 +27,23 @@ export default function Team({ onSignOut }) {
       <Tabs tabs={tabs} value={tab} onChange={open} />
       <main className="page">
         {extra > 0 && tab !== 'news' && <div className="banner bonus" role="status"><strong>Extra news</strong><span>SIGFi has given your team {extra} extra news card{extra > 1 ? 's' : ''} today.</span><button type="button" onClick={() => open('news')}>Read now</button></div>}
+        {s.attack?.choose && <Attack key={s.attack.choose.day} a={s.attack.choose} live={live} />}
+        {s.attack?.by.length > 0 && <div className="banner alarm" role="status"><strong>Your team is under attack</strong><span>{s.attack.by.join(', ')} attacked you, so your team gets only one news card this round.</span></div>}
         {c.status === 'setup' ? <Panel title={c.name}><Empty>The competition has not started. This page will come alive when SIGFi opens Day 1.</Empty></Panel>
           : tab === 'trade' ? <Trade key={c.day} s={s} live={live} news={newsToday} onNews={() => open('news')} />
             : tab === 'news' ? <News s={s} /> : tab === 'rivals' ? <Rivals s={s} /> : tab === 'portfolio' ? <Portfolio s={s} /> : tab === 'board' && s.leaderboard ? <Board s={s} /> : <Ledger s={s} />}
       </main>
     </>
   );
+}
+
+/** For the best three teams of a round: choose who gets a single news card in the next one. */
+function Attack({ a, live }) {
+  const [pick, setPick] = useState(null), name = a.teams.find((t) => t.id === pick)?.name;
+  if (a.target) return <div className="banner go" role="status"><strong>You attacked {a.target}</strong><span>They get only one news card in Round {a.day + 1}.</span></div>;
+  return <Panel title="Choose a team to attack" className="attack"><p>Your team had one of the best three results of Round {a.day}. The team you choose gets only one news card in Round {a.day + 1}. You can choose once, until that news goes out.</p>
+    <div className="targets" role="group" aria-label="Team to attack">{a.teams.map((t) => <button key={t.id} type="button" aria-pressed={pick === t.id} onClick={() => setPick(t.id)}>{t.name}</button>)}</div>
+    <div className="row"><Act key={pick} className="primary big" disabled={!pick} confirm={`Attack ${name}? You can’t change this`} run={() => api('POST', '/team/attack', { day: a.day, targetId: pick }).then(() => live.refresh())}>{name ? `Attack ${name}` : 'Choose a team'}</Act></div></Panel>;
 }
 
 function useOrders(s, live) {

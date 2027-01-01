@@ -83,3 +83,5 @@ dialog { background: var(--panel); color: var(--text); border: 1px solid var(--l
 }
 
 .back { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 14px; } .back small { color: var(--muted); }
+
+.attack { border-color: #a33; } .targets { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 12px 0; } .targets button { min-height: 44px; overflow-wrap: anywhere; } .targets button[aria-pressed='true'] { background: #7d1a22; border-color: #e5484d; color: #fff; }

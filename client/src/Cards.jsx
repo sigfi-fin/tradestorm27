@@ -47,6 +47,8 @@ const ROW = {
   shield: (r) => [<><Side side={r.side} /> {r.symbol}</>, r.adjust ? `Loss of ${inr(-r.pnl)} fully covered` : `Profit of ${inr(r.pnl)} kept`, <b className="money">{r.adjust ? `${inr(r.adjust)} saved` : 'Not needed'}</b>],
   boost: (r) => [<><Side side={r.side} /> {r.symbol}</>, `Normal ${signed(r.pnl)}, total ${signed(r.total)}`, <Money v={r.adjust} />],
   capital: (r) => [`${inr(r.amount)} allocated`, `${inr(r.deployed)} deployed`, <Money v={r.total} />],
+  attack: (r) => [<>Round result {signed(r.total)}</>, null, <b className="money hit">{r.target ? <><small>attacks</small> {r.target}</> : <small>choosing…</small>}</b>],
+  attacked: (r) => [`Attacked by ${r.by.join(', ')}`, null, <b className="money hit">1 news card</b>],
   finale: (r) => [r.total ? `Changed orders worth ${inr(r.total)}` : 'Kept its Order Book unchanged', [list('New:', r.added), list('Reversed:', r.reversed)].filter(Boolean).join('. ') || null, r.moved ? <Move by={r.moved} /> : null],
 };
 const Move = ({ by }) => <span className={`mp-move ${by > 0 ? 'up' : by < 0 ? 'down' : ''}`}>{by ? <><Arrow up={by > 0} />{Math.abs(by)}</> : '–'}</span>;
@@ -64,5 +66,5 @@ export function CardBody({ card, animate, limit }) {
   const rows = limit ? card.rows.slice(0, limit) : card.rows;
   if (card.kind === 'board') return <Board rows={rows} animate={animate} />;
   return <>{(card.totals || card.key === 'privilege') && <div className="mp-totals"><Emblem card={card} />{card.totals?.map(([k, v]) => <div key={k}><small>{k}</small><b>{v}</b></div>)}</div>}
-    {!rows.length ? <p className="mp-none">No team qualifies in this round.</p> : <ol className={`mp-rows ${card.podium ? 'podium-rows' : ''} ${rows.length > 6 ? 'many' : ''} ${['up', 'down', 'crash', 'finale'].includes(card.tone) ? 'flat' : ''}`}>{rows.map((r) => { const [what, more, figure] = ROW[card.kind](r); return <li key={`${r.teamId}:${r.symbol ?? ''}:${r.side ?? ''}:${r.capital ?? ''}`} className={`p${r.place}`}><b className="place">{r.place}</b><div><strong>{r.team}</strong><span>{what}{more && <small>{more}</small>}</span></div>{figure}</li>; })}</ol>}</>;
+    {!rows.length ? <p className="mp-none">{card.kind === 'attacked' ? 'No team has been attacked yet.' : 'No team qualifies in this round.'}</p> : <ol className={`mp-rows ${card.podium ? 'podium-rows' : ''} ${rows.length > 6 ? 'many' : ''} ${['up', 'down', 'crash', 'finale'].includes(card.tone) ? 'flat' : ''}`}>{rows.map((r) => { const [what, more, figure] = ROW[card.kind](r); return <li key={`${r.teamId}:${r.symbol ?? ''}:${r.side ?? ''}:${r.capital ?? ''}`} className={`p${r.place}`}><b className="place">{card.kind === 'attacked' ? '⚔' : r.place}</b><div><strong>{r.team}</strong><span>{what}{more && <small>{more}</small>}</span></div>{figure}</li>; })}</ol>}</>;
 }
