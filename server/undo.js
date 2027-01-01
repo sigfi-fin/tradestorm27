@@ -69,6 +69,7 @@ export function createUndo(db, engine, projector, { now = Date.now } = {}) {
     }
     const trades = await n('SELECT COUNT(*) AS n FROM trades WHERE comp_id = ? AND id > ?', was.marks.trades); if (trades) notes.push(`${trades} trade${trades > 1 ? 's are' : ' is'} taken back, with the cash and holdings.`);
     if (c.closed_day > was.comp.closed_day) notes.push('This settlement is taken back. The projector returns to the waiting screen.');
+    if (c.closed_day > was.comp.closed_day && await n('SELECT COUNT(*) AS n FROM attacks WHERE comp_id = ? AND day > ?', was.comp.closed_day)) notes.push('The attacks teams chose after this round are cleared.');
     if (c.released_day > was.comp.released_day) notes.push('Teams may already have seen these results.');
     if (c.unlocked_day !== was.comp.unlocked_day && c.unlocked_day) notes.push('Teams may already know about this rule. Final orders confirmed since then are cleared and need confirming again.');
     return { id: p.id, label: p.label, at: p.at, actor: p.actor, notes };
@@ -105,6 +106,7 @@ export function createUndo(db, engine, projector, { now = Date.now } = {}) {
         for (const t of GROWING) if (t !== 'submissions') await db.run(`DELETE FROM ${t} WHERE comp_id = ? AND id > ?`, id, was.marks[t]);
         for (const [t, k] of Object.entries(DAILY)) await db.run(`DELETE FROM ${t} WHERE comp_id = ? AND NOT (${k} = ANY(?))`, id, was.days[t]);
         await db.run('UPDATE capital_trades SET exit = NULL, pnl = NULL WHERE comp_id = ? AND day > ? AND exit IS NOT NULL', id, w.closed_day);
+        await db.run('DELETE FROM attacks WHERE comp_id = ? AND day > ?', id, w.closed_day);
         await db.run('DELETE FROM commentary WHERE comp_id = ? AND day > ?', id, w.closed_day);
         if (clock) { // orders that rest on something now taken back
           const at = PHASE_INDEX[w.phase] ?? -1, mine = `team_id IN (SELECT id FROM teams WHERE comp_id = ?)`;

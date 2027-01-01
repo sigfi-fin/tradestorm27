@@ -14,7 +14,7 @@ const ranked = (rows, by, dir = -1) => { // equal results share a place
  * Returns { day, theme, market, cards }. A card is { key, title, tone, kind, rows } or, for one asset, { asset }.
  * Rows hold every team that qualifies, best first; the projector only ever shows the first few, one at a time.
  */
-export function analyse({ day, days, round, unlocked, assets, teams, results, now, prev, orders, grants }) {
+export function analyse({ day, days, round, unlocked, assets, teams, results, now, prev, orders, grants, attacks = [] }) {
   const A = Object.fromEntries(assets.map((a) => [a.id, a])), name = Object.fromEntries(teams.map((t) => [t.id, t.name])), inPlay = teams.filter((t) => results[t.id]);
   const market = assets.map((a) => { const from = a.history[day - 1], to = a.history[day]; return { id: a.id, symbol: a.symbol, name: a.name, before: from, after: to, change: to / from - 1, move: to - from, history: a.history }; }).sort((x, y) => y.change - x.change);
   const held = (id, side) => inPlay.filter((t) => results[t.id].rows.some((r) => r.assetId === id && r.side === side)).length;
@@ -37,6 +37,10 @@ export function analyse({ day, days, round, unlocked, assets, teams, results, no
     { key: 'roundWinners', section: 3, title: 'Top 3 Overall Gainers', tone: 'gold', kind: 'net', podium: true, rows: ranked(net.filter((r) => r.total > 0), 'total') },
     { key: 'roundLosers', section: 3, title: 'Top 3 Overall Losers', tone: 'down', kind: 'net', rows: ranked(net.filter((r) => r.total < 0), 'total', 1) },
     ...highlights(),
+    ...(attacks.length ? [
+      { key: 'attackers', section: 5, title: 'Who Attacks Whom', tone: 'crash', kind: 'attack', whole: true, rows: attacks.map(({ teamId, team, place, total, target }) => ({ teamId, team, place, total, target })) },
+      { key: 'attacked', section: 5, title: 'Teams Under Attack', tone: 'crash', kind: 'attacked', whole: true, rows: ranked([...new Set(attacks.map((a) => a.targetId).filter(Boolean))].map((id) => { const by = attacks.filter((a) => a.targetId === id); return { teamId: id, team: by[0].target, by: by.map((a) => a.team), hits: by.length }; }), 'hits') },
+    ] : []),
     { key: 'gainer', title: 'Biggest Market Gainer', tone: 'up', kind: 'asset', asset: one(best) },
     { key: 'loser', title: 'Biggest Market Loser', tone: round.mechanic === 'shock' ? 'crash' : 'down', kind: 'asset', asset: one(worst) },
     { key: 'gainerTeams', title: best ? `Biggest Winners on ${best.name}` : 'Biggest Winners on the Gaining Asset', tone: 'gold', kind: 'position', rows: best ? ranked(onAsset(best.id).filter((r) => r.total > 0), 'total') : [] },

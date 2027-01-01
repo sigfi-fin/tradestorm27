@@ -36,3 +36,5 @@
 .pulse-card .mp-board { font-size: 13px; } .pulse-card .scroll-x { width: 100%; overflow-x: auto; } .comment { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; width: 100%; align-items: center; } .comment input[type='text'] { width: 100%; }
 @media (max-width: 900px) { .pulse-top { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 640px) { .comment { grid-template-columns: auto minmax(0, 1fr); } .comment .row { grid-column: 2; } .mp-rows li { gap: 8px; } }
+
+.money.hit { color: #ff8a8a; white-space: normal; text-align: right; overflow-wrap: anywhere; } .money.hit small { font-size: .6em; color: #c3cfe3; font-weight: 500; }

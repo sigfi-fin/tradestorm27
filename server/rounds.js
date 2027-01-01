@@ -103,5 +103,6 @@ export const PRESETS = {
   shield: { style: 'shield', title: 'FREE HIT', lines: ['One position. No loss.', 'Profits are yours to keep.'] },
   multiplier: { style: 'boost', title: 'DOUBLE DOWN', lines: ['Up to two positions.', 'Twice the profit. Twice the loss.'] },
   capital: { style: 'capital', title: 'EXTRA CAPITAL', lines: ['Selected teams receive additional capital for this round.'] },
+  attack: { style: 'crash', title: 'ATTACK', lines: ['The best three teams of the round each choose a target.', 'A team under attack gets only one news card next round.'] },
   finale: { style: 'finale', title: 'FINAL SHOWDOWN', lines: ['THE 50% RESTRICTION HAS BEEN REMOVED.', 'RESTRUCTURE YOUR PORTFOLIO. MAKE YOUR FINAL MOVE.'] },
 };

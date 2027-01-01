@@ -3,7 +3,7 @@
 export const DEFAULT_CLASSES = [['Indian Equities', 0], ['Debt Funds', 0], ['Real Estate (REITs)', 0], ['Commodities', 1], ['Cryptocurrency', 0]];
 const ALIASES = {
   'Indian Equities': ['indian equities', 'indian equity', 'equities', 'equity', 'stocks'],
-  'Debt Funds': ['debt funds', 'debt fund', 'debt', 'bonds', 'bond funds', 'sovereign debt', 'investment-grade debt', 'investment grade debt', 'high-yield debt', 'high yield debt', 'sovereign debt funds', 'investment-grade debt funds', 'high-yield debt funds'],
+  'Debt Funds': ['debt funds', 'debt fund', 'debt', 'bond', 'bonds', 'bond funds', 'sovereign debt', 'investment-grade debt', 'investment grade debt', 'high-yield debt', 'high yield debt', 'sovereign debt funds', 'investment-grade debt funds', 'high-yield debt funds'],
   'Real Estate (REITs)': ['real estate (reits)', 'real estate', 'reits', 'reit'],
   Commodities: ['commodities', 'commodity', 'gold', 'silver', 'crude oil', 'crude', 'oil'],
   Cryptocurrency: ['cryptocurrency', 'cryptocurrencies', 'crypto'],

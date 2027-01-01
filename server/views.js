@@ -5,6 +5,8 @@ import { FINALE_SWITCH, MECHANICS, roundOf, roundStatus, rulesOn, teamCard } fro
 
 const J = JSON.parse;
 export const ONLINE_MS = 20_000;
+/** A team attacked after one round sees only the first of its dealt cards in the next. The deal itself is never changed. */
+const WITHHELD = 'a.slot > 0 AND a.slot < ? AND EXISTS (SELECT 1 FROM attacks x WHERE x.target_id = a.team_id AND x.day = a.day - 1)';
 
 export function createViews(db, engine) {
   const clock = (c) => ({
@@ -30,6 +32,13 @@ export function createViews(db, engine) {
     const board = !waiting(c) ? await engine.leaderboard(c) : (await db.all('SELECT s.team_id AS "teamId", t.name, t.active, s.data, s.rank FROM snapshots s JOIN teams t ON t.id = s.team_id WHERE s.comp_id = ? AND s.day = ? ORDER BY s.rank, t.id', c.id, c.released_day)).map((r) => { const d = J(r.data); return { ...r, equity: d.equity, dailyReturn: d.dailyReturn, cumReturn: d.cumReturn }; });
     return { mode: c.config.leaderboard, winner: c.config.winner, rows: board.filter((r) => r.active).map((r) => ({
       teamId: r.teamId, name: r.name, rank: r.rank, ...(full ? { equity: r.equity, dailyReturn: r.dailyReturn, cumReturn: r.cumReturn } : {}) })) };
+  }
+
+  /** What one team may know of the attacks: its own choice while choosing is open, and who attacked it once the news is out. */
+  async function attackView(c, teamId) {
+    const a = await engine.attackRound(c), me = a?.open ? a.rows.find((r) => r.teamId === teamId) : null;
+    const by = c.day > 1 && c.status !== 'finished' && await engine.released(c.id, c.day) ? (await db.all('SELECT t.name FROM attacks a JOIN teams t ON t.id = a.team_id WHERE a.target_id = ? AND a.day = ? ORDER BY t.id', teamId, c.day - 1)).map((r) => r.name) : [];
+    return { choose: me ? { day: a.day, place: me.place, target: me.target, teams: me.target ? [] : (await engine.teams(c.id)).filter((t) => t.active && t.id !== teamId).map((t) => ({ id: t.id, name: t.name })) } : null, by };
   }
 
   const teamView = (user) => db.snapshot(async () => {
@@ -64,7 +73,8 @@ export function createViews(db, engine) {
       },
       news: (await db.all(`SELECT n.id, a.day, a.slot, n.headline, n.content, s.symbol AS asset, k.name AS "assetClass" FROM news_alloc a
         JOIN news_releases r ON r.comp_id = a.comp_id AND r.day = a.day JOIN news n ON n.id = a.news_id
-        LEFT JOIN assets s ON s.id = n.asset_id LEFT JOIN classes k ON k.id = n.class_id WHERE a.team_id = ? ORDER BY a.day DESC, a.slot`, user.id)).map(({ slot, ...n }) => ({ ...n, extra: slot >= c.config.newsPerTeam })),
+        LEFT JOIN assets s ON s.id = n.asset_id LEFT JOIN classes k ON k.id = n.class_id WHERE a.team_id = ? AND NOT (${WITHHELD}) ORDER BY a.day DESC, a.slot`, user.id, c.config.newsPerTeam)).map(({ slot, ...n }) => ({ ...n, extra: slot >= c.config.newsPerTeam })),
+      attack: await attackView(c, user.id),
       disclosures: await disclosures(c, revealedThrough(c)),
       trades: (await trades('team_id = ? AND id <= ?', user.id, upTo.trades)).map(({ actor, teamId, ...t }) => t),
       snapshots: (await db.all('SELECT day, data FROM snapshots WHERE team_id = ? AND day <= ? ORDER BY day', user.id, shown)).map((s) => { const d = J(s.data); return { day: s.day, equity: d.equity, dailyReturn: d.dailyReturn, cumReturn: d.cumReturn }; }),
@@ -98,13 +108,14 @@ export function createViews(db, engine) {
       executed: !!(await db.get('SELECT 1 FROM executions WHERE comp_id=? AND day=?', id, c.day)),
       classes: cl.map((x) => ({ ...x, commodity: !!x.commodity })), assets: as.map((a) => ({ ...a, prices: matrix[a.id] ?? {} })), teams, leaderboard: board,
       marginEvents: (await db.all('SELECT * FROM margin_events WHERE comp_id=? ORDER BY id DESC LIMIT 200', id)).map((m) => ({ ...m, detail: J(m.detail) })),
+      attacks: await engine.attackRound(c),
       newsCounts: Object.fromEntries((await db.all('SELECT day, COUNT(*) n FROM news WHERE comp_id=? GROUP BY day', id)).map((r) => [r.day, r.n])),
       snapshotDays: (await db.all('SELECT DISTINCT day FROM snapshots WHERE comp_id=? ORDER BY day', id)).map((r) => r.day),
     };
   });
   const newsView = async (id) => ({
     cards: await db.all('SELECT id, day, headline, content, asset_id AS "assetId", class_id AS "classId" FROM news WHERE comp_id=? ORDER BY day, id', id),
-    allocations: await db.all('SELECT team_id AS "teamId", day, slot, news_id AS "newsId" FROM news_alloc WHERE comp_id=? ORDER BY day, team_id, slot', id),
+    allocations: await db.all(`SELECT a.team_id AS "teamId", a.day, a.slot, a.news_id AS "newsId" FROM news_alloc a WHERE a.comp_id=? AND NOT (${WITHHELD}) ORDER BY a.day, a.team_id, a.slot`, id, (await engine.comp(id)).config.newsPerTeam),
     releases: await db.all('SELECT day, at FROM news_releases WHERE comp_id=? ORDER BY day', id),
   });
   const snapshotsView = async (id) => (await db.all('SELECT team_id AS "teamId", day, data, rank FROM snapshots WHERE comp_id=? ORDER BY day, team_id', id)).map((s) => ({ ...s, data: J(s.data) }));
