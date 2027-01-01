@@ -21,7 +21,7 @@ export default function Team({ onSignOut }) {
   const open = setTab;
   return (
     <>
-      <TopBar comp={c} live={live} who={s.team.name} onSignOut={onSignOut} />
+      <TopBar comp={c} live={live} who={s.team.name} entry={!!s.orderStage} onSignOut={onSignOut} />
       {c.mode === 'sandbox' && <div className="sandbox">Practice sandbox. Nothing here counts towards the live competition.</div>}
       <PhaseRail comp={c} />
       <Tabs tabs={tabs} value={tab} onChange={open} />
@@ -75,12 +75,14 @@ function Trade({ s, live, news, onNews }) {
   // Final editing is judged against the frozen initial orders, never against later edits.
   const first = stage === 'final' ? s.orders.initial.locked?.orders ?? {} : null;
   const dev = useMemo(() => (first ? compareOrders(first, active, assets, c.rules, prices) : { ok: true, errors: [], assetErrors: {}, rows: [], extras: 0 }), [first, active, assets, c.rules, prices]);
-  const sp = s.special, eligible = Object.entries(ev.after.rows).filter(([, r]) => r.long || r.short), picks = stage === 'final' && sp?.max ? (O.special.picks ?? []).filter((id) => eligible.some(([k]) => Number(k) === id)) : [];
+  const sp = s.special, eligible = Object.entries(ev.after.rows).filter(([, r]) => r.long || r.short), chosen = s.orders.final.picksLocked ?? O.special.picks ?? [], picks = stage === 'final' && sp?.max ? chosen.filter((id) => eligible.some(([k]) => Number(k) === id)) : [];
   const fund = stage === 'final' && sp?.fund ? normaliseOrders(O.special.fund ?? {}) : {}, fundEv = useMemo(() => (sp?.fund ? evaluateOrders({ cash: sp.fund.amount, realised: 0, positions: {} }, fund, prices, assets, { ...c.rules, maxAssetPct: sp.fund.maxAssetPct, allowShort: c.rules.allowShort && sp.fund.allowShort }) : { ok: true, errors: [] }), [sp, JSON.stringify(fund), prices, assets, c.rules]); // eslint-disable-line
   const special = { ...(picks.length ? { picks: [...picks].sort((p, q) => p - q) } : {}), ...(Object.keys(fund).length ? { fund } : {}) };
   const ok = ev.ok && dev.ok && fundEv.ok, problems = [...new Set([...dev.errors, ...ev.errors, ...fundEv.errors])], [sure, setSure] = useState(false);
   const [msg, setMsg] = useState(null), [busy, setBusy] = useState(false);
   const submitted = stage && s.orders[stage].submitted, upToDate = submitted && same(submitted.orders, orders) && same(submitted.special, special), locksPick = stage === 'final' && sp?.max > 0 && !submitted;
+  // In an order phase whose window has just shut, the screen must not go on inviting changes.
+  const shut = c.status === 'running' && !stage && ['INITIAL_ORDERS', 'FINAL_EDIT'].includes(c.phase);
   const send = async () => {
     if (locksPick && !sure) { setSure(true); setTimeout(() => setSure(false), 6000); return; }
     setSure(false);
@@ -91,13 +93,15 @@ function Trade({ s, live, news, onNews }) {
   const x = exposures(ev.after, assets, s.classes), v = ev.after, b = ev.before, count = Object.keys(orders).length;
   const range = (a, side) => { const q = first?.[a.id]?.[side]; if (!q || c.rules.deviationPct === null) return null; const l = quantityLimits(q, c.rules.deviationPct); return <small className="lim">{l.min === l.max ? qty(l.min) : `${qty(l.min)}–${qty(l.max)}`}</small>; };
   // A barred box stays usable while it holds a number, so the number can be removed.
-  const barred = (a, side) => first && !active[a.id]?.[side] && (['new', 'reversal'].includes(sideRule(first[a.id], side, c.rules)) || (sideRule(first[a.id], side, c.rules) === 'extra' && !active[a.id] && dev.extras >= c.rules.extraAssets));
+  const rule = (a, side) => sideRule(first[a.id], side, c.rules);
+  const barred = (a, side) => first && !active[a.id]?.[side] && (['new', 'reversal'].includes(rule(a, side)) || (rule(a, side) === 'extra' && !active[a.id] && dev.extras >= c.rules.extraAssets));
+  const why = (a, side) => (!stage || !barred(a, side) ? undefined : rule(a, side) === 'reversal' ? 'You cannot reverse the direction of this order' : rule(a, side) === 'extra' ? `You have added ${dev.extras} assets already. Clear one to add this` : 'This was not in your Order Book');
   const [byAmount, setByAmount] = useState(() => { try { return localStorage.getItem('orderBy') === 'amount'; } catch { return false; } });
   const orderBy = (amount) => { setByAmount(amount); try { localStorage.setItem('orderBy', amount ? 'amount' : 'quantity'); } catch { /* private window */ } };
-  const input = (a, side, off) => <td className="q"><OrderBox key={byAmount} byAmount={byAmount} label={`${SIDE[side]} ${a.symbol}`} side={side} unitPrice={a.price} value={active[a.id]?.[side]} disabled={!stage || off || barred(a, side)} onSet={(n) => O.set(a.id, side, n)} />{range(a, side)}</td>;
+  const input = (a, side, off) => <td className="q" title={off ? undefined : why(a, side)}><OrderBox key={byAmount} byAmount={byAmount} label={`${SIDE[side]} ${a.symbol}`} side={side} unitPrice={a.price} value={active[a.id]?.[side]} disabled={!stage || off || barred(a, side)} onSet={(n) => O.set(a.id, side, n)} />{range(a, side)}</td>;
   return (
     <>
-      <div className={`banner ${stage ? 'go' : ''}`}><strong>{c.status === 'finished' ? 'The competition has finished.' : c.status === 'paused' ? 'The competition is paused.' : phaseInfo(c.phase).label}</strong><span>{c.resultsPending ? 'The market has closed. Your results appear here when SIGFi releases them.' : c.status === 'running' ? phaseInfo(c.phase).hint : c.status === 'paused' ? 'The clock is frozen for everyone. Your draft is safe.' : 'Final portfolios are shown below.'}</span></div>
+      <div className={`banner ${stage ? 'go' : ''}`}><strong>{c.status === 'finished' ? 'The competition has finished.' : c.status === 'paused' ? 'The competition is paused.' : shut ? 'Time is up.' : phaseInfo(c.phase).label}</strong><span>{c.resultsPending ? 'The market has closed. Your results appear here when SIGFi releases them.' : shut ? 'Orders are closing and can no longer be changed.' : c.status === 'running' ? phaseInfo(c.phase).hint : c.status === 'paused' ? 'The clock is frozen for everyone. Your draft is safe.' : 'Final portfolios are shown below.'}</span></div>
       {sp && <div className={`privilege pv-${sp.style}`}><strong>{sp.title}</strong><p>{sp.text}</p>{sp.note && <small>{sp.note}</small>}</div>}
       {b.available < 0 && c.status !== 'finished' && <div className="banner alarm" role="alert"><strong>Your cash is {inr(-b.available)} short</strong><span>Sell holdings to cover it. You can’t open new trades until you do.</span></div>}
       {done && !c.resultsPending && c.phase === 'MARKET_CLOSE' && s.results.at(-1)?.day === c.day && <Result r={s.results.at(-1)} s={s} />}
@@ -105,6 +109,7 @@ function Trade({ s, live, news, onNews }) {
       <div className="terminal">
         <div className="stack">
         <Panel title={stage === 'final' ? 'Final orders' : 'Order entry'} flush actions={<><span className="muted">{stage ? O.saving : 'Order entry is closed'}</span><div className="seg" role="group" aria-label="Enter orders by"><button type="button" aria-pressed={!byAmount} onClick={() => orderBy(false)}>Quantity</button><button type="button" aria-pressed={byAmount} onClick={() => orderBy(true)}>Amount ₹</button></div></>}>
+          {first && <p className="note editable">{c.rules.deviationPct === null ? 'Every order can be changed, cancelled or reversed, and you can add any asset.' : `Type over any quantity to change it, by up to ${c.rules.deviationPct}%.${!c.rules.allowNewOrders && c.rules.extraAssets ? ` You can also add up to ${c.rules.extraAssets} other assets, ${capText(c.rules)}. Added so far: ${dev.extras}.` : ''}`} Confirm again after every change, as often as you like, until the window closes.</p>}
           {byAmount && stage && <p className="note">Type an amount in rupees. It is rounded down to whole units when you leave the box.</p>}
           <table className={`orders ${daily ? 'daily' : ''} ${byAmount ? 'amounts' : ''}`}><thead><tr><th>Asset</th><th>Price</th><th>Long</th><th>Short</th><th>Value</th><th>Buy</th><th>Sell</th><th>Short</th>{!daily && <th>Cover</th>}<th>Order value</th><th>New qty</th><th>New value</th><th>Share</th></tr></thead>
             <tbody>{s.classes.filter((k) => s.assets.some((a) => a.classId === k.id)).map((k) => <Fragment key={k.id}>
@@ -142,8 +147,8 @@ function Trade({ s, live, news, onNews }) {
             {stage && <>
               <button type="button" className={`primary big ${upToDate ? 'ok' : ''} ${sure ? 'sure' : ''}`} disabled={busy || !ok || upToDate} onClick={send}>{busy ? 'Sending…' : sure ? (picks.length ? `Lock ${picks.map((id) => assets[id].symbol).join(' and ')}? Press again` : 'No position selected. Press again') : upToDate ? (stage === 'initial' ? 'Order Book submitted' : 'Final orders confirmed') : stage === 'initial' ? 'Submit Order Book' : 'Confirm Final Orders'}</button>
               {msg && <p className="err" role="alert">{msg}</p>}
-              <p className="muted small">{upToDate ? `Received at ${time(submitted.at)}. You can still change it until the timer ends.` : submitted ? `You have changes that are not submitted. Your ${time(submitted.at)} version stands until you submit again.`
-                : stage === 'initial' ? `Not submitted yet. Drafts are saved but do not count.${c.rules.allowNewOrders ? '' : c.rules.extraAssets ? ` In final editing you can add up to ${c.rules.extraAssets} assets you leave out now, ${capText(c.rules)}.` : ' Anything you leave out now cannot be traded later today.'}` : c.unconfirmedPolicy === 'intent' ? 'Not confirmed yet. If you do not confirm before the timer ends, your Order Book will go ahead unchanged.' : 'Not confirmed yet. If you do not confirm before the timer ends, you will make no trades today.'}</p>
+              <p className="muted small">{upToDate ? `Received at ${time(submitted.at)}. You can still change it until the window closes.` : submitted ? `You have changes that are not submitted. Your ${time(submitted.at)} version stands until you submit again.`
+                : stage === 'initial' ? `Not submitted yet. Drafts are saved but do not count.${c.rules.allowNewOrders ? '' : c.rules.extraAssets ? ` In final editing you can add up to ${c.rules.extraAssets} assets you leave out now, ${capText(c.rules)}.` : ' Anything you leave out now cannot be traded later today.'}` : c.unconfirmedPolicy === 'intent' ? 'Not confirmed yet. If you do not confirm before the window closes, your Order Book will go ahead unchanged.' : 'Not confirmed yet. If you do not confirm before the window closes, you will make no trades today.'}</p>
               {first ? !same(first, orders) && <button type="button" className="quiet" onClick={() => O.replace(first)}>Back to my Order Book</button> : count > 0 && <button type="button" className="quiet" onClick={() => O.replace({})}>Clear all orders</button>}
             </>}
             {!stage && !done && c.status === 'running' && <p className="muted small">{s.orders.final.locked ? (count ? `${count} asset${count > 1 ? 's' : ''} in your locked final orders.` : 'You have no final orders today.') : s.orders.initial.submitted ? 'Your Order Book is recorded.' : 'You did not submit an Order Book.'}</p>}

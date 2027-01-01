@@ -60,7 +60,7 @@ export function createViews(db, engine) {
       results: (await db.all('SELECT day, data FROM round_results WHERE team_id = ? AND day <= ? ORDER BY day', user.id, shown)).map((r) => { const { rows, normal, extra, net, fundPnl, deployed, due, equityBefore, equityAfter } = J(r.data); return { day: r.day, theme: roundOf(c.config, r.day).theme, rows, normal, extra, net, fundPnl, deployed, due, equityBefore, equityAfter }; }),
       orders: {
         initial: { draft: await draft('initial'), submitted: (await latest(user.id, day, 'initial')), locked: initialSnap ? { orders: J(initialSnap.orders), source: initialSnap.source } : null },
-        final: { draft: await draft('final'), submitted: (await latest(user.id, day, 'final')), locked: finalSnap ? { orders: J(finalSnap.orders), source: finalSnap.source, special: J(finalSnap.special) } : null },
+        final: { picksLocked: day && round?.maxPicks ? await engine.lockedPicks(user.id, day) : null, draft: await draft('final'), submitted: (await latest(user.id, day, 'final')), locked: finalSnap ? { orders: J(finalSnap.orders), source: finalSnap.source, special: J(finalSnap.special) } : null },
       },
       news: (await db.all(`SELECT n.id, a.day, a.slot, n.headline, n.content, s.symbol AS asset, k.name AS "assetClass" FROM news_alloc a
         JOIN news_releases r ON r.comp_id = a.comp_id AND r.day = a.day JOIN news n ON n.id = a.news_id
