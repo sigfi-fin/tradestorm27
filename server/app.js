@@ -4,6 +4,7 @@ import { gzipSync } from 'node:zlib';
 import { createAuth, hashPassword, generatePassword } from './auth.js';
 import { createEngine, HttpError } from './engine.js';
 import { createViews, ONLINE_MS } from './views.js';
+import { findClass } from './classes.js';
 import { readTable, toCsv, toXlsx, buildExports, priceSheet } from './files.js';
 import { loadSample } from './sample.js';
 import { createProjector } from './projector.js';
@@ -29,7 +30,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   const engine = createEngine(db, { now });
   const views = createViews(db, engine);
   const auth = createAuth(db, { secureCookie });
-  const projector = createProjector(db, engine);
+  const projector = createProjector(db, engine, { now });
 
   const app = express();
   app.disable('x-powered-by');
@@ -125,10 +126,10 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     await db.run('UPDATE admins SET pw = ? WHERE id = ?', await hashPassword(pw), req.user.id);
     await engine.audit(null, by, 'admin_password_changed');
   }));
-  const userName = (v) => { const s = text(v, 40, 'Username').toLowerCase(); if (!/^[a-z0-9._-]{3,40}$/.test(s)) throw new HttpError(400, 'Usernames use 3 to 40 letters, digits, dots, dashes or underscores.'); return s; };
+  const userName = (v) => { const s = text(v, 60, 'Username').toLowerCase(); if (!/^[a-z0-9._+@-]{3,60}$/.test(s)) throw new HttpError(400, 'A username is an email address, or 3 to 60 letters, digits, dots, dashes or underscores.'); return s; };
   const chosenPassword = (v, team) => { const s = String(v).trim(); if (s.length < 8 || s.length > 200) throw new HttpError(400, `${team}: use a password of at least 8 characters.`); return s; };
   const taken = async (u) => await db.get('SELECT 1 FROM admins WHERE username = ? UNION SELECT 1 FROM teams WHERE username = ?', u, u);
-  const unique = async (u) => { if (await taken(u)) throw new HttpError(409, `The username "${u}" is already in use.`); };
+  const unique = async (u) => { if (await taken(u)) { const at = await db.get('SELECT t.name, c.name AS comp FROM teams t JOIN competitions c ON c.id = t.comp_id WHERE t.username = ?', u); throw new HttpError(409, `The username "${u}" is already in use${at ? `, by ${at.name} in "${at.comp}"` : ''}.`); } };
 
   admin.get('/competitions', async (_q, res) => res.json((await db.all(`SELECT c.id, c.name, c.mode, c.status, c.day, (SELECT COUNT(*) FROM teams t WHERE t.comp_id = c.id) AS teams FROM competitions c ORDER BY c.id DESC`))));
   admin.post('/competitions', act(async (_i, b, by) => {
@@ -176,7 +177,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
   }));
 
   // Teams
-  admin.post(`${C}/teams`, act(async (id, b, by) => {
+  const addTeams = async (id, b, by) => {
     await engine.comp(id);
     // Each team may bring its own username and password; whatever is left out is generated.
     const list = (Array.isArray(b.teams) ? b.teams : (Array.isArray(b.names) ? b.names : [b.name]).map((name) => ({ name })))
@@ -201,6 +202,15 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
     });
 
     return { credentials: made.map(({ name, username, password }) => ({ name, username, password })) };
+  };
+  admin.post(`${C}/teams`, act(addTeams));
+  // A sheet with one team per row: its name and, if wanted, its own username and password.
+  admin.post(`${C}/teams/import`, upload, act(async (id, _b, by, req) => {
+    const rows = await table(req), col = (r, names) => names.map((n) => r[n]).find(Boolean) || undefined;
+    const teams = rows.map((r) => ({ line: r.line, name: col(r, ['team name', 'team', 'name']), username: col(r, ['userid', 'user id', 'username', 'user name', 'email', 'email id', 'login']), password: col(r, ['password', 'pass']) }));
+    for (const t of teams) if (!t.name) throw new HttpError(400, `Row ${t.line}: the Team Name is missing. The sheet needs the columns Team Name, Userid and Password.`);
+    for (const k of ['name', 'username']) { const seen = new Map(); for (const t of teams) { const v = t[k]?.toLowerCase(); if (!v) continue; if (seen.has(v)) throw new HttpError(400, `Rows ${seen.get(v)} and ${t.line} have the same ${k === 'name' ? 'team name' : 'user ID'}.`); seen.set(v, t.line); } }
+    return addTeams(id, { teams }, by);
   }));
   const teamOf = async (id, tid) => { const t = await db.get('SELECT * FROM teams WHERE id = ? AND comp_id = ?', intId(tid), id); if (!t) throw new HttpError(404, 'Team not found.'); return t; };
   admin.patch(`${C}/teams/:tid`, act(async (id, b, by, req) => {
@@ -309,7 +319,7 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
         try {
           const s = symbol(r.symbol); let a = await db.get('SELECT * FROM assets WHERE comp_id = ? AND symbol = ?', id, s);
           let classId = a?.class_id;
-          if (r['asset class']) classId = (await db.get('SELECT id FROM classes WHERE comp_id = ? AND lower(name) = lower(?)', id, r['asset class']))?.id ?? (await db.insert('INSERT INTO classes(comp_id,name) VALUES(?,?)', id, text(r['asset class'], 60, 'Asset class')));
+          if (r['asset class']) classId = await findClass(db, id, text(r['asset class'], 60, 'Asset class'), true);
           if (!classId) throw at('Asset Class is required for a new asset.');
           if (a) { updated++; await db.run('UPDATE assets SET name=?, class_id=?, descr=? WHERE id=?', text(r.name || a.name, 80, 'Name'), classId, text('description' in r ? r.description : a.descr, 300, 'Description', { optional: true }), a.id); }
           else { created++; a = { id: (await db.insert('INSERT INTO assets(comp_id,class_id,name,symbol,descr) VALUES(?,?,?,?,?)', id, classId, text(r.name || s, 80, 'Name'), s, text(r.description, 300, 'Description', { optional: true }))) }; }
@@ -337,9 +347,10 @@ export function createApp(db, { secureCookie = false, trustProxy = false, distDi
       for (const r of rows) {
         try {
           const day = Number(String(r.day).replace(/^day\s*/i, '')); await editableDay(id, day);
-          const find = async (tbl, col, v, label) => { if (!v) return null; const x = await db.get(`SELECT id FROM ${tbl} WHERE comp_id = ? AND lower(${col}) = lower(?)`, id, v); if (!x) throw new Error(`unknown ${label} "${v}".`); return x.id; };
+          const unknown = (label, v) => { throw new Error(`unknown ${label} "${v}".`); };
+          const find = async (tbl, col, v, label) => { if (!v) return null; return (await db.get(`SELECT id FROM ${tbl} WHERE comp_id = ? AND lower(${col}) = lower(?)`, id, v))?.id ?? unknown(label, v); };
           await clearAlloc(id, day);
-          await db.run('INSERT INTO news(comp_id,day,headline,content,asset_id,class_id) VALUES(?,?,?,?,?,?)', id, day, text(r.headline, 200, 'Headline'), text(r.content, 4000, 'Content'), await find('assets', 'symbol', r.asset.toUpperCase(), 'asset'), await find('classes', 'name', r['asset class'], 'asset class'));
+          await db.run('INSERT INTO news(comp_id,day,headline,content,asset_id,class_id) VALUES(?,?,?,?,?,?)', id, day, text(r.headline, 200, 'Headline'), text(r.content, 4000, 'Content'), await find('assets', 'symbol', r.asset.toUpperCase(), 'asset'), r['asset class'] ? await findClass(db, id, r['asset class']) ?? unknown('asset class', r['asset class']) : null);
         } catch (e) { throw new HttpError(400, `Row ${r.line}: ${e.message}`); }
       }
       await engine.audit(id, by, 'news_imported', { cards: rows.length });

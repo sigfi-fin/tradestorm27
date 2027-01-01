@@ -20,6 +20,10 @@ export function analyse({ day, days, round, unlocked, assets, teams, results, no
   const held = (id, side) => inPlay.filter((t) => results[t.id].rows.some((r) => r.assetId === id && r.side === side)).length;
   const onAsset = (id) => inPlay.flatMap((t) => { const r = results[t.id].rows.filter((x) => x.assetId === id); return r.map((x) => ({ teamId: t.id, team: t.name, side: x.side, qty: x.qty, pnl: x.pnl, adjust: x.adjust, total: x.pnl + x.adjust })); });
   const shorts = inPlay.flatMap((t) => results[t.id].rows.filter((r) => r.side === 'short').map((r) => ({ teamId: t.id, team: t.name, symbol: A[r.assetId]?.symbol, asset: A[r.assetId]?.name, qty: r.qty, entry: r.entry, close: r.close, pnl: r.pnl, adjust: r.adjust, total: r.pnl + r.adjust })));
+  // Every single position of the round, the additional capital's included: one team may appear several times.
+  const positions = inPlay.flatMap((t) => [
+    ...results[t.id].rows.map((r) => ({ teamId: t.id, team: t.name, symbol: A[r.assetId]?.symbol, asset: A[r.assetId]?.name, side: r.side, qty: r.qty, pnl: r.pnl, adjust: r.adjust, total: r.pnl + r.adjust })),
+    ...(results[t.id].fund ?? []).map((f) => ({ teamId: t.id, team: t.name, symbol: A[f.assetId]?.symbol, asset: A[f.assetId]?.name, side: f.side === 'short' ? 'short' : 'long', qty: f.qty, pnl: f.pnl, adjust: 0, total: f.pnl, capital: true }))]);
   const net = inPlay.map((t) => ({ teamId: t.id, team: t.name, normal: results[t.id].normal, adjust: results[t.id].net - results[t.id].normal, total: results[t.id].net, change: results[t.id].equityBefore ? results[t.id].net / results[t.id].equityBefore : 0 }));
   const board = teams.filter((t) => now[t.id]).map((t) => ({ teamId: t.id, team: t.name, place: now[t.id].rank, previous: day > 1 ? prev[t.id]?.rank ?? null : null, equity: now[t.id].equity, cumulative: now[t.id].cumReturn, change: now[t.id].dailyReturn }))
     .map((r) => ({ ...r, moved: r.previous ? r.previous - r.place : 0 })).sort((a, b) => a.place - b.place || a.team.localeCompare(b.team));
@@ -27,21 +31,47 @@ export function analyse({ day, days, round, unlocked, assets, teams, results, no
   const best = market[0]?.change > 0 ? market[0] : null, worst = market.at(-1)?.change < 0 ? market.at(-1) : null;
   const one = (m) => m && { ...m, long: held(m.id, 'long'), short: held(m.id, 'short') };
   const cards = [
-    { key: 'market', title: 'Market Heatmap', tone: 'plain', kind: 'heat', assets: market.map(({ history, ...m }) => m) },
+    { key: 'market', section: 1, title: 'Market Heat Map', tone: 'plain', kind: 'heat', assets: market.map(({ history, ...m }) => m) },
+    { key: 'posUp', section: 2, title: 'Top 3 Positive Positions', tone: 'gold', kind: 'own', rows: ranked(positions.filter((r) => r.total > 0), 'total') },
+    { key: 'posDown', section: 2, title: 'Top 3 Negative Positions', tone: 'down', kind: 'own', rows: ranked(positions.filter((r) => r.total < 0), 'total', 1) },
+    { key: 'roundWinners', section: 3, title: 'Top 3 Overall Gainers', tone: 'gold', kind: 'net', podium: true, rows: ranked(net.filter((r) => r.total > 0), 'total') },
+    { key: 'roundLosers', section: 3, title: 'Top 3 Overall Losers', tone: 'down', kind: 'net', rows: ranked(net.filter((r) => r.total < 0), 'total', 1) },
+    ...highlights(),
     { key: 'gainer', title: 'Biggest Market Gainer', tone: 'up', kind: 'asset', asset: one(best) },
     { key: 'loser', title: 'Biggest Market Loser', tone: round.mechanic === 'shock' ? 'crash' : 'down', kind: 'asset', asset: one(worst) },
     { key: 'gainerTeams', title: best ? `Biggest Winners on ${best.name}` : 'Biggest Winners on the Gaining Asset', tone: 'gold', kind: 'position', rows: best ? ranked(onAsset(best.id).filter((r) => r.total > 0), 'total') : [] },
     { key: 'loserTeams', title: worst ? `Biggest Losers on ${worst.name}` : 'Biggest Losers on the Falling Asset', tone: 'down', kind: 'position', rows: worst ? ranked(onAsset(worst.id).filter((r) => r.total < 0), 'total', 1) : [] },
     { key: 'shortWinners', title: 'Biggest Short-Selling Winners', tone: 'gold', kind: 'short', rows: ranked(shorts.filter((r) => r.total > 0), 'total') },
     { key: 'shortLosers', title: 'Biggest Short-Selling Losses', tone: 'down', kind: 'short', rows: ranked(shorts.filter((r) => r.total < 0), 'total', 1) },
-    { key: 'roundWinners', title: 'Round Winners', tone: 'gold', kind: 'net', podium: true, rows: ranked(net.filter((r) => r.total > 0), 'total') },
-    { key: 'roundLosers', title: 'Round Losers', tone: 'down', kind: 'net', rows: ranked(net.filter((r) => r.total < 0), 'total', 1) },
     { key: 'leaderboard', title: day === days ? 'Final Leaderboard' : 'Overall Leaderboard', tone: 'gold', kind: 'board', whole: true, rows: board },
   ];
   const special = privilege();
   if (special) cards.push(special);
   for (const c of cards) if (c.rows) c.show = c.whole ? c.rows.length : Math.min(TOP, c.rows.length);
 
+  /** Section four: only what this round's own mechanic did, as the best and the worst three. */
+  function highlights() {
+    const T = round.theme, pair = (up, down, rows, by = 'total') => [
+      { key: 'hiUp', section: 4, title: up, tone: 'gold', kind: 'effect', rows: ranked(rows.filter((r) => r[by] > 0).map((r) => ({ ...r })), by) },
+      { key: 'hiDown', section: 4, title: down, tone: 'down', kind: 'effect', rows: ranked(rows.filter((r) => r[by] < 0).map((r) => ({ ...r })), by, 1) }];
+    /** One line per team over some of its positions. `figure` is the part of each position that counts. */
+    const perTeam = (use, figure) => inPlay.flatMap((t) => { const rs = results[t.id].rows.filter(use); return rs.length ? [{ teamId: t.id, team: t.name, symbols: rs.map((r) => A[r.assetId]?.symbol), side: new Set(rs.map((r) => r.side)).size === 1 ? rs[0].side : null, normal: rs.reduce((s, r) => s + r.pnl, 0), total: rs.reduce((s, r) => s + figure(r), 0) }] : []; });
+    const picks = (r) => r.picked;
+    if (round.mechanic === 'multiplier') return pair(`Top 3 ${T} Gains`, `Top 3 ${T} Losses`, perTeam(picks, (r) => r.adjust).map((r) => ({ ...r, note: 'without' })));
+    if (round.mechanic === 'shield') {
+      const rows = perTeam(picks, (r) => r.adjust);
+      return [{ key: 'hiUp', section: 4, title: `Top 3 Losses Covered by ${T}`, tone: 'gold', kind: 'effect', rows: ranked(rows.filter((r) => r.total > 0).map((r) => ({ ...r, note: 'covered' })), 'total') },
+        { key: 'hiDown', section: 4, title: `Top 3 Profits Kept on ${T} Positions`, tone: 'up', kind: 'effect', rows: ranked(perTeam((r) => r.picked && r.pnl > 0, (r) => r.pnl).map((r) => ({ ...r, note: 'kept' })), 'total') }];
+    }
+    if (round.mechanic === 'capital') return pair(`Top 3 ${T} Gains`, `Top 3 ${T} Losses`, grants.filter((g) => results[g.teamId] && name[g.teamId]).map((g) => ({ teamId: g.teamId, team: name[g.teamId], symbols: (results[g.teamId].fund ?? []).map((f) => A[f.assetId]?.symbol), amount: g.amount, deployed: results[g.teamId].deployed, total: results[g.teamId].fundPnl })));
+    if (round.mechanic === 'finale' && unlocked) { // what the changes between the two order windows earned or cost, at this round's price moves
+      const sign = { buy: 1, cover: 1, sell: -1, short: -1 }, of = (id, stage) => orders.find((o) => o.teamId === id && o.stage === stage)?.orders ?? {}, units = (o = {}) => SIDES.reduce((s, k) => s + sign[k] * (o[k] ?? 0), 0);
+      return pair('Top 3 Gains from Late Changes', 'Top 3 Losses from Late Changes', inPlay.map((t) => { const was = of(t.id, 'initial'), is = of(t.id, 'final'), ids = [...new Set([...Object.keys(was), ...Object.keys(is)])].filter((id) => A[id] && units(is[id]) !== units(was[id])); return { teamId: t.id, team: t.name, symbols: ids.map((id) => A[id].symbol), note: 'late', total: ids.reduce((s, id) => s + (units(is[id]) - units(was[id])) * (A[id].history[day] - A[id].history[day - 1]), 0) }; }));
+    }
+    const fell = (id) => A[id] && A[id].history[day] < A[id].history[day - 1];
+    if (round.mechanic === 'shock') return pair(`Top 3 Gains from the ${T}`, `Top 3 Losses in the ${T}`, perTeam((r) => fell(r.assetId), (r) => r.pnl));
+    return pair('Top 3 Short-Selling Gains', 'Top 3 Short-Selling Losses', perTeam((r) => r.side === 'short', (r) => r.pnl));
+  }
   function privilege() {
     const base = { key: 'privilege', title: `${round.theme}: Impact` }, picked = () => inPlay.flatMap((t) => results[t.id].rows.filter((r) => r.picked).map((r) => ({ teamId: t.id, team: t.name, symbol: A[r.assetId]?.symbol, side: r.side, pnl: r.pnl, adjust: r.adjust, total: r.pnl + r.adjust })));
     if (round.mechanic === 'shield') { const rows = ranked(picked(), 'adjust'); return { ...base, tone: 'shield', kind: 'shield', whole: true, rows, totals: [['Teams that used it', new Set(rows.map((r) => r.teamId)).size], ['Total compensation', inr(rows.reduce((s, r) => s + r.adjust, 0))]] }; }

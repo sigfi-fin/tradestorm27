@@ -2,6 +2,7 @@
 // with an embedded Postgres (PGlite) that needs no installation.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
+import { mergeClassesSql } from './classes.js';
 
 const ID = 'id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY';
 const COMP = 'comp_id INTEGER NOT NULL REFERENCES competitions(id)';
@@ -88,6 +89,11 @@ ${each(names(V2), (t) => `ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY;`)}
 UPDATE ts_meta SET version = 2;
 `;
 
+// Version 3: the five broad asset classes, in competitions that have not started.
+const V3 = `${mergeClassesSql('TRUE')}
+UPDATE ts_meta SET version = 3;
+`;
+
 async function connect({ url, dir }) {
   if (url) {
     const { default: pg } = await import('pg');
@@ -133,13 +139,15 @@ export async function openDb(opts = {}) {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       return fn();
     }))),
+    /** Several statements without parameters, inside the current transaction. */
+    exec: (q) => { const c = als.getStore().client; return c.exec ? c.exec(q) : c.query(q); },
     writing: () => !!als.getStore()?.writing,
     close: () => conn.close(),
   };
   const ready = `SELECT to_regclass('ts_meta') IS NOT NULL AS ok`, version = async (q) => ((await q(ready)).rows[0].ok ? (await q('SELECT version FROM ts_meta')).rows[0].version : 0);
-  if ((await version((q) => conn.query(q))) < 2) await conn.tx(async (c) => {
+  if ((await version((q) => conn.query(q))) < 3) await conn.tx(async (c) => {
     await c.query('SELECT pg_advisory_xact_lock(727001)'); // two cold starts must not both change the schema
-    const at = await version((q) => c.query(q)), sql = (at < 1 ? SCHEMA + GUARDS : '') + (at < 2 ? UPGRADE : '');
+    const at = await version((q) => c.query(q)), sql = (at < 1 ? SCHEMA + GUARDS : '') + (at < 2 ? UPGRADE : '') + (at < 3 ? V3 : '');
     if (sql) await (c.exec ? c.exec(sql) : c.query(sql));
   });
   return db;

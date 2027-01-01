@@ -71,9 +71,9 @@ export function Countdown({ comp, serverTime }) {
   const s = Math.max(0, Math.ceil(ms / 1000)), low = s <= 30 && comp.status === 'running';
   return <div className={`count ${low ? 'low' : ''}`} role="timer">{String(Math.floor(s / 60)).padStart(2, '0')}:{String(s % 60).padStart(2, '0')}</div>;
 }
-export function TopBar({ comp, live, who, onSignOut, children }) {
+export function TopBar({ comp, live, who, onSignOut, children, entry = true }) {
   const p = comp?.phase && phaseInfo(comp.phase), trading = comp?.status === 'running';
-  const market = !comp ? null : comp.status !== 'running' ? [STATUS[comp.status], comp.status === 'paused' ? 'warn' : 'off'] : comp.phase === 'MARKET_OPEN' ? ['Market open', 'on'] : ['INITIAL_ORDERS', 'FINAL_EDIT'].includes(comp.phase) ? ['Order entry open', 'on'] : ['Market closed', 'off'];
+  const market = !comp ? null : comp.status !== 'running' ? [STATUS[comp.status], comp.status === 'paused' ? 'warn' : 'off'] : comp.phase === 'MARKET_OPEN' ? ['Market open', 'on'] : entry && ['INITIAL_ORDERS', 'FINAL_EDIT'].includes(comp.phase) ? ['Order entry open', 'on'] : ['Market closed', 'off'];
   return (
     <div className="top">
       <Brand />

@@ -2,25 +2,34 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CardBody } from './Cards.jsx';
 import { price, ret } from './format.js';
+import { playSound, soundReady, wakeSound } from './sound.js';
 import './pulse.css';
 
 export default function Projector() {
-  const [f, setF] = useState(null), [error, setError] = useState(null), key = window.location.hash.slice(1);
+  const [f, setF] = useState(null), [audio, setAudio] = useState(null), [awake, setAwake] = useState(true), [error, setError] = useState(null), key = window.location.hash.slice(1);
   useEffect(() => {
-    let on = true, timer, rev;
+    let on = true, timer, rev, heard, round;
+    /** Plays what is new since the last look. The first look after opening or refreshing the page only takes note. */
+    const listen = (a) => {
+      const fresh = heard !== undefined && a.cue.id > heard && !a.cue.late ? a.cue.name : round !== undefined && a.round > round ? 'round' : null;
+      heard = a.cue.id; round = a.round; setAudio(a); setAwake(soundReady());
+      if (fresh && a.on && !a.muted) playSound(fresh, a.volume);
+    };
+    const wake = () => wakeSound().then((ok) => on && setAwake(ok)); wake();
+    window.addEventListener('pointerdown', wake); window.addEventListener('keydown', wake);
     const beat = async () => {
       try {
         const r = await fetch('/api/projector', { headers: { 'X-Projector': key }, signal: AbortSignal.timeout(8000) }), d = await r.json().catch(() => null);
         if (!on) return;
-        if (r.status === 404) setError(d?.error); else if (r.ok) { setError(null); if (d.rev !== rev) { rev = d.rev; setF(d); } }
+        if (r.status === 404) setError(d?.error); else if (r.ok) { setError(null); listen(d.audio); if (d.rev !== rev) { rev = d.rev; setF(d); } }
       } catch { /* keep the last picture on screen until the connection returns */ }
       if (on) timer = setTimeout(beat, 1000);
     };
     beat(); document.title = 'Trade Storm';
-    return () => { on = false; clearTimeout(timer); };
+    return () => { on = false; clearTimeout(timer); window.removeEventListener('pointerdown', wake); window.removeEventListener('keydown', wake); };
   }, [key]);
   if (error || !f) return <main className="stage"><p className="mp-none">{error ?? 'Connecting…'}</p></main>;
-  return <Stage f={f} />;
+  return <><Stage f={f} />{audio?.on && !audio.muted && !awake && <button type="button" className="wake">Click anywhere to turn sound on</button>}</>;
 }
 
 export function Stage({ f, preview }) {

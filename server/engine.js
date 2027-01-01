@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import { PHASES, PHASE_INDEX, DEFAULT_DURATIONS } from '../shared/phases.js';
 import { normaliseOrders, evaluateOrders, applyTrade, valuePortfolio, isBreached, squareOff, coverAllShorts, priceLimitErrors, compareOrders, exposures, cloneAccount, SIDES } from '../shared/calc.js';
+import { DEFAULT_CLASSES, inOrder, mergeClassesSql } from './classes.js';
 import { checkSpecial, evaluateFund, patchRound, roundOf, rulesOn, settleRound, FINALE_SWITCH } from './rounds.js';
 import { analyse, commentaryLines } from './pulse.js';
 
@@ -24,9 +25,6 @@ export const DEFAULT_CONFIG = {
   leaderboard: 'hidden',           // hidden | ranks | full
   winner: 'portfolio_value',       // portfolio_value | realised_pnl | risk_adjusted
 };
-export const DEFAULT_CLASSES = [
-  ['Indian equities', 0], ['Sovereign debt', 0], ['Investment-grade debt', 0], ['High-yield debt', 0], ['Gold', 1], ['Crude oil', 1], ['Cryptocurrency', 0],
-];
 const LOCKED_AFTER_START = ['days', 'initialCapital', 'plannedTeams', 'plannedAssets', 'newsPerDay', 'newsPerTeam', 'collateralPct', 'allowShort', 'closeShortsDaily', 'maxAssetPct', 'maxOrderQty', 'deviationPct', 'allowNewOrders', 'allowCancel', 'allowReversal', 'extraAssets', 'extraCap', 'extraCapTotal', 'extraShort', 'manualResults'];
 const num = (lo, hi, int = true) => (v) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi && (!int || Number.isInteger(v));
 const oneOf = (...xs) => (v) => xs.includes(v);
@@ -85,7 +83,8 @@ export function createEngine(db, { now = Date.now } = {}) {
     return { ...c, config: { ...DEFAULT_CONFIG, ...JSON.parse(c.config) } };
   }
   const teams = async (compId) => await db.all('SELECT * FROM teams WHERE comp_id = ? ORDER BY id', compId);
-  const classes = async (compId) => await db.all('SELECT * FROM classes WHERE comp_id = ? ORDER BY id', compId);
+  const classes = async (compId) => inOrder(await db.all('SELECT * FROM classes WHERE comp_id = ? ORDER BY id', compId));
+  const mergeClasses = (id) => db.exec(mergeClassesSql(`c.id = ${Number(id)}`));
   const assets = async (compId) => (await db.all('SELECT id, class_id AS "classId", name, symbol, descr, active, shortable FROM assets WHERE comp_id = ? ORDER BY id', compId))
     .map((a) => ({ ...a, active: !!a.active, shortable: !!a.shortable }));
   const assetMap = async (compId) => Object.fromEntries((await assets(compId)).map((a) => [a.id, a]));
@@ -585,10 +584,13 @@ export function createEngine(db, { now = Date.now } = {}) {
   }
 
   // ---------- orders ----------
-  /** The stage open for order entry right now, or null. Uses only the server clock. */
+  /**
+   * The stage open for order entry right now, or null. Uses only the server clock. When the organisers move the
+   * phases themselves, the timer is a guide and the window stays open until they close it.
+   */
   function openStage(c) {
     if (c.status !== 'running') return null;
-    if (c.phase_ends_at !== null && c.phase_ends_at <= now()) return null;
+    if (c.config.autoAdvance && c.phase_ends_at !== null && c.phase_ends_at <= now()) return null;
     return { INITIAL_ORDERS: 'initial', FINAL_EDIT: 'final' }[c.phase] ?? null;
   }
   function parse(raw) { try { return normaliseOrders(raw); } catch (e) { bad(e.message); } }
@@ -598,6 +600,11 @@ export function createEngine(db, { now = Date.now } = {}) {
     if (!Array.isArray(picks) || picks.length > 50 || picks.some((p) => !Number.isInteger(p)) || new Set(picks).size !== picks.length) bad('Malformed selection.');
     if (stage !== 'final' && (picks.length || Object.keys(fund).length)) bad('That can only be entered with your final orders.');
     return { ...(picks.length ? { picks: [...picks].sort((a, b) => a - b) } : {}), ...(Object.keys(fund).length ? { fund } : {}) };
+  }
+  /** What the team selected when it first confirmed final orders, or null before that. */
+  async function lockedPicks(teamId, day) {
+    const first = await db.get(`SELECT special FROM submissions WHERE team_id = ? AND day = ? AND stage = 'final' ORDER BY id LIMIT 1`, teamId, day);
+    return first ? JSON.parse(first.special).picks ?? [] : null;
   }
   async function saveDraft(teamId, { day, stage, orders, special, client }) {
     const clean = parse(orders), sp = parseSpecial(special, stage);
@@ -624,11 +631,15 @@ export function createEngine(db, { now = Date.now } = {}) {
       }
       const ev = evaluateOrders(await account(teamId), clean, prices, am, rules);
       if (!ev.ok) throw new HttpError(422, ev.errors[0], { errors: ev.errors, assetErrors: ev.assetErrors, shortfall: ev.shortfall });
+      // Selections lock at the first confirmation. One falls away only while an edited order leaves nothing to apply it to.
+      if (stage === 'final' && round.maxPicks) {
+        const locked = await lockedPicks(teamId, day), due = locked?.filter((p) => ev.next.positions[p]?.long || ev.next.positions[p]?.short);
+        if (locked && String(due) !== String(sp.picks ?? [])) conflict(`${round.theme}: your selection was locked when you confirmed your final orders.`);
+      }
       const picks = sp.picks ?? [], wrong = checkSpecial({ round, grant: sp.fund && await grantOf(teamId, day), picks, fund: sp.fund ?? {}, ev, prices, assets: am, rules });
       if (wrong.length) throw new HttpError(422, wrong[0], { errors: wrong });
       const text = JSON.stringify(clean), spText = JSON.stringify(sp);
       const last = await db.get('SELECT id, orders, special, at FROM submissions WHERE team_id=? AND day=? AND stage=? ORDER BY id DESC LIMIT 1', teamId, day, stage);
-      if (stage === 'final' && round.maxPicks && last && String(JSON.parse(last.special).picks ?? []) !== String(picks)) conflict(`${round.theme}: your selection was locked when you confirmed your final orders.`);
       await saveDraft(teamId, { day, stage, orders: clean, special: sp, client });
       if (last?.orders === text && last.special === spText) return { at: last.at }; // retry or double click
       const at = now();
@@ -704,6 +715,7 @@ export function createEngine(db, { now = Date.now } = {}) {
       }
       for (const n of (await db.all('SELECT * FROM news WHERE comp_id = ? ORDER BY id', srcId)))
         await db.run('INSERT INTO news(comp_id,day,headline,content,asset_id,class_id) VALUES(?,?,?,?,?,?)', id, n.day, n.headline, n.content, am[n.asset_id] ?? null, cm[n.class_id] ?? null);
+      await mergeClasses(id);
       return id;
     });
   }
@@ -716,13 +728,14 @@ export function createEngine(db, { now = Date.now } = {}) {
       await db.run('UPDATE teams SET cash = 0, realised = 0, dues = 0 WHERE comp_id = ?', id);
       await db.run(`UPDATE competitions SET status='setup', day=0, phase=NULL, phase_ends_at=NULL, remaining_ms=NULL, closed_day=0, released_day=0, locked_day=0, unlocked_day=0, prices_locked=0 WHERE id=?`, id);
       await db.run('DELETE FROM projector WHERE comp_id = ?', id);
+      await mergeClasses(id);
       await audit(id, actor, 'sandbox_reset', {});
     });
   }
 
   return {
     note, planClose, previewSettlement, settleDay, releaseResults, lockRound, setRound, setGrants, setUnlocked, roundData, writeCommentary, roundBegun, grantOf,
-    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, sendExtraNews, preflight, pricesOutsideLimit, leaderboard, openStage,
+    comp, teams, classes, assets, assetMap, currentPrices, account, accounts, audit, released, ensureAllocation, sendExtraNews, preflight, pricesOutsideLimit, leaderboard, openStage, lockedPicks,
     start, pause, resume, advance, settle, adjustTime, updateConfig, saveDraft, submit, adminTrade, adminCash, adminSquareOff,
     createCompetition, cloneCompetition, resetSandbox,
   };

@@ -114,6 +114,16 @@ run('all seven rounds, with every privilege, reconcile', 4, { unconfirmedPolicy:
   const act = await x.read('/activity');
   for (const t of st.teams) { let cash = 100_000_000 + act.adjustments.filter((z) => z.teamId === t.id).reduce((s, z) => s + z.amount, 0); for (const z of act.trades.filter((q) => q.teamId === t.id)) cash += ['buy', 'cover'].includes(z.side) ? -z.value : z.value; assert.equal(t.portfolio.cash, cash, t.name); assert.equal(t.portfolio.equity, 100_000_000 + act.results.filter((z) => z.teamId === t.id).reduce((s, z) => s + z.net, 0), t.name); assert.equal(t.portfolio.equity, 100_000_000 + t.portfolio.realised + t.portfolio.unrealised); }
   for (let day = 1; day <= 7; day++) { const p = await x.read(`/pulse?day=${day}`); assert.equal(p.data.day, day); assert.ok(p.commentary.length, `commentary ${day}`); }
+  // Market Pulse: every figure comes from that round's settlement records alone.
+  for (let day = 1; day <= 7; day++) {
+    const { cards } = (await x.read(`/pulse?day=${day}`)).data, card = (k) => cards.find((z) => z.key === k), rs = act.results.filter((z) => z.day === day);
+    assert.deepEqual(cards.filter((z) => z.section).map((z) => `${z.section}${z.key}`), ['1market', '2posUp', '2posDown', '3roundWinners', '3roundLosers', '4hiUp', '4hiDown']);
+    assert.deepEqual(card('roundWinners').rows.map((r) => r.total), rs.map((r) => r.net).filter((n) => n > 0).sort((p, q) => q - p)); for (const k of ['posUp', 'posDown', 'hiUp', 'hiDown']) assert.ok(card(k).show <= 3);
+    for (const r of [...card('posUp').rows, ...card('posDown').rows]) { const own = rs.find((z) => z.teamId === r.teamId); assert.ok(r.capital ? own.fund.some((f) => f.pnl === r.total) : own.rows.some((z) => S(x, r.symbol) === z.assetId && z.side === r.side && z.pnl + z.adjust === r.total)); }
+  }
+  const hi = async (day, k) => (await x.read(`/pulse?day=${day}`)).data.cards.find((z) => z.key === k).rows;
+  assert.deepEqual((await hi(4, 'hiUp')).map((r) => [r.teamId, r.total]), [[ids[0], -lossA.pnl]]); const dd = (await hi(5, 'hiDown'))[0]; assert.equal(dd.teamId, ids[0]); assert.equal(dd.total, dd.normal, 'only the extra loss from doubling, not the whole of it');
+  assert.deepEqual((await hi(6, 'hiDown')).map((r) => [r.teamId, r.total]), [[ids[2], -lost]]); assert.deepEqual((await hi(6, 'hiUp')).map((r) => r.teamId), [ids[0]]); assert.ok((await hi(7, 'hiUp')).every((r) => r.teamId === ids[1]));
   const fin = (await x.read('/pulse?day=7')).data.cards.find((z) => z.key === 'privilege').rows.find((r) => r.teamId === ids[1]); assert.deepEqual(fin.reversed, [B]); assert.equal(fin.added.length, 4);
   assert.equal((await x.admin.get(`${x.A}/export`)).status, 200);
 });
@@ -122,14 +132,14 @@ run('the projector receives only what is revealed, one team at a time', 4, {}, a
   const [A, B] = Object.keys(x.sym); x.ok(await x.post('/start')); await x.close(1, { [A]: 10, [B]: -10 }); await x.to('INITIAL_ORDERS', 1);
   const go = await Promise.all(x.teams.map((t, i) => x.both(t, 1, i < 3 ? { [A]: { buy: 10 + i } } : { [B]: { short: 5 } }))); await x.to('FINAL_EDIT', 1); for (const g of go) x.ok(await g());
   assert.equal((await x.post('/projector', { op: 'day', day: 1 })).status, 400, 'not settled'); await x.finish(1);
-  assert.deepEqual(await x.projector().then(({ rev, ...f }) => f), { mode: 'waiting', animate: true }, 'settling and releasing show nothing by themselves');
+  assert.deepEqual(await x.projector().then(({ rev, audio, ...f }) => f), { mode: 'waiting', animate: true }, 'settling and releasing show nothing by themselves');
   const act = (b) => x.post('/projector', b); x.ok(await act({ op: 'day', day: 1 })); x.ok(await act({ op: 'cards' })); let f = await x.projector(); assert.deepEqual([f.cards, f.lines, f.ticker], [[], [], null]);
   x.ok(await act({ op: 'reveal', card: 'gainer' })); f = await x.projector(); assert.deepEqual(f.cards.map((c) => c.key), ['gainer']); assert.equal(f.cards[0].asset.symbol, A); assert.equal(f.cards[0].asset.long, 3); assert.doesNotMatch(JSON.stringify(f), /Team \d/);
   for (const [n, seen] of [[1, ['Team 1']], [2, ['Team 2', 'Team 1']], [3, ['Team 3', 'Team 2', 'Team 1']], [3, ['Team 3', 'Team 2', 'Team 1']]]) { x.ok(await act({ op: 'reveal', card: 'gainerTeams' })); f = await x.projector(); assert.deepEqual(f.cards[1].rows.map((r) => r.team), seen, `after ${n}`); }
   x.ok(await act({ op: 'freeze', on: true })); x.ok(await act({ op: 'reveal', card: 'leaderboard', all: true })); assert.equal((await x.projector()).cards.length, 2, 'frozen'); x.ok(await act({ op: 'freeze', on: false })); assert.equal((await x.projector()).cards[2].rows.length, 4);
   x.ok(await act({ op: 'hide', card: 'gainer' })); assert.ok(!(await x.projector()).cards.some((c) => c.key === 'gainer'));
   const { commentary, key } = await x.read('/pulse?day=1'); assert.ok(commentary.some((l) => l.text.includes('10.0%'))); x.ok(await x.post('/commentary', { day: 1, op: 'edit', id: commentary[0].id, text: 'Edited line' })); x.ok(await act({ op: 'commentary', ids: [commentary[0].id] })); assert.deepEqual((await x.projector()).lines, ['Edited line']);
-  x.ok(await act({ op: 'ticker', on: true })); assert.equal((await x.projector()).ticker.length, 12); x.ok(await act({ op: 'waiting' })); assert.deepEqual(Object.keys(await x.projector()).sort(), ['animate', 'mode', 'rev']); x.ok(await act({ op: 'reset' })); x.ok(await act({ op: 'cards' })); assert.equal((await x.projector()).cards.length, 0);
+  x.ok(await act({ op: 'ticker', on: true })); assert.equal((await x.projector()).ticker.length, 12); x.ok(await act({ op: 'waiting' })); assert.deepEqual(Object.keys(await x.projector()).sort(), ['animate', 'audio', 'mode', 'rev']); x.ok(await act({ op: 'reset' })); x.ok(await act({ op: 'cards' })); assert.equal((await x.projector()).cards.length, 0);
   // Teams get none of this, and the link gives access to nothing else.
   for (const u of ['/pulse', '/settlement', '/activity']) assert.equal((await x.teams[0].get(x.A + u)).status, 403); for (const u of ['/projector', '/unlock', '/settle', '/release']) assert.equal((await x.teams[0].post(x.A + u, {})).status, 403);
   const guest = x.client(); assert.equal((await guest.call('GET', '/api/projector', undefined, { 'X-Projector': 'wrong-key-wrong' })).status, 404); assert.equal((await guest.call('GET', `${x.A}/state`, undefined, { 'X-Projector': key })).status, 401);
@@ -142,4 +152,56 @@ run('rounds can be reassigned until they begin', 2, {}, async (x) => {
   const [A] = Object.keys(x.sym); x.ok(await x.post('/start')); await x.close(1, { [A]: 10 }); await x.to('INITIAL_ORDERS', 1); assert.equal((await set(1, { factor: 2 })).status, 409); x.ok(await set(1, { theme: 'Triple Down' }));
   const go = await x.both(x.teams[0], 1, { [A]: { buy: 10 } }, { picks: [S(x, A)] }); await x.to('FINAL_EDIT', 1); x.ok(await go()); await x.finish(1); const r = (await x.view(x.teams[0])).results[0]; assert.equal(r.net, 3 * r.normal); assert.equal((await x.state()).rounds[4].mechanic, 'standard');
   x.ok(await x.post('/reset')); assert.equal((await x.state()).competition.releasedDay, 0); x.ok(await x.post('/start'));
+});
+
+run('confirmed final orders stay editable until the window closes, by hand or by the clock', 2, {}, async (x) => {
+  const [A, B, C, D, E] = Object.keys(x.sym), [a] = x.teams; x.ok(await x.post('/start')); await x.to('INITIAL_ORDERS', 1); x.ok(await x.submit(a, 1, 'initial', { [A]: { buy: 10 } })); await x.to('FINAL_EDIT', 1);
+  x.ok(await x.final(a, 1, { [A]: { buy: 12 } })); x.ok(await x.final(a, 1, { [A]: { buy: 8 }, [B]: { buy: 1 } })); let v = await x.view(a); assert.deepEqual(v.orders.final.submitted.orders, x.O({ [A]: { buy: 8 }, [B]: { buy: 1 } }), 'the second confirmation is kept');
+  // The organisers move the phases by hand: an expired timer leaves the window open, and the team's screen agrees.
+  for (let i = 0; i < 3; i++) { x.clock.add(100); await x.tick(); } v = await x.view(a); assert.ok(v.competition.endsAt < x.clock.t); assert.equal(v.orderStage, 'final'); x.ok(await x.final(a, 1, { [A]: { buy: 15 }, [C]: { short: 1 } }));
+  assert.equal((await x.final(a, 1, { [A]: { buy: 16 } })).status, 422, 'the 50% limit holds'); assert.equal((await x.final(a, 1, { [A]: { buy: 10 }, [B]: { buy: 1 }, [C]: { buy: 1 }, [D]: { buy: 1 }, [E]: { buy: 1 } })).status, 422, 'three extra assets');
+  await x.to('ORDER_LOCK', 1); assert.equal((await x.final(a, 1, { [A]: { buy: 9 } })).status, 409); assert.equal((await x.view(a)).orderStage, null);
+  await x.to('MARKET_OPEN', 1); v = await x.view(a); assert.equal(v.account.positions[S(x, A)].long, 15); assert.equal(v.account.positions[S(x, C)].short, 1); assert.equal(v.account.positions[S(x, B)], undefined);
+});
+
+run('a locked selection never blocks a later edit', 1, {}, async (x) => {
+  const [A, B] = Object.keys(x.sym), [a] = x.teams; x.ok(await x.admin.patch(`${x.A}/rounds/1`, { mechanic: 'multiplier', maxPicks: 2, factor: 2, theme: 'Double Down' })); x.ok(await x.post('/start')); await x.to('INITIAL_ORDERS', 1); x.ok(await x.submit(a, 1, 'initial', { [A]: { buy: 10 } })); await x.to('FINAL_EDIT', 1);
+  assert.equal((await x.view(a)).orders.final.picksLocked, null); x.ok(await x.final(a, 1, { [A]: { buy: 10 }, [B]: { buy: 1 } }, { picks: [S(x, A), S(x, B)].sort((p, q) => p - q) }));
+  x.ok(await x.final(a, 1, { [A]: { buy: 12 } }, { picks: [S(x, A)] })); assert.equal((await x.view(a)).orders.final.picksLocked.length, 2, 'the first selection is remembered');
+  assert.equal((await x.final(a, 1, { [A]: { buy: 12 }, [B]: { buy: 1 } }, { picks: [S(x, A)] })).status, 409, 'and applies again once held'); x.ok(await x.final(a, 1, { [A]: { buy: 12 }, [B]: { buy: 1 } }, { picks: [S(x, A), S(x, B)].sort((p, q) => p - q) }));
+});
+
+run('each sound is asked for once, and never late', 2, {}, async (x) => {
+  const [A, B] = Object.keys(x.sym), act = async (b) => x.ok(await x.post('/projector', b)), cue = async () => (await x.projector()).audio; x.ok(await x.post('/start')); await x.close(1, { [A]: 10, [B]: -10 }); let n = (await cue()).cue.id; assert.equal((await cue()).round, 1); await x.finish(1);
+  assert.equal((await cue()).cue.id, n, 'settling makes no sound'); await act({ op: 'day', day: 1 });
+  const heard = async (b) => { await act(b); const q = (await cue()).cue, out = q.id === n ? null : q.name; n = q.id; return out; };
+  assert.equal(await heard({ op: 'reveal', card: 'market' }), 'card'); assert.equal(await heard({ op: 'reveal', card: 'market' }), null, 'already on screen'); assert.equal(await heard({ op: 'focus', card: 'market' }), null);
+  assert.equal(await heard({ op: 'reveal', card: 'gainer' }), 'up'); assert.equal(await heard({ op: 'reveal', card: 'loser' }), 'down'); assert.equal(await heard({ op: 'announce', preset: 'shock' }), 'crash'); assert.equal(await heard({ op: 'announce', preset: 'multiplier' }), 'double');
+  await act({ op: 'freeze', on: true }); assert.equal(await heard({ op: 'announce', preset: 'shock' }), null); await act({ op: 'freeze', on: false });
+  await act({ op: 'sound', muted: true, volume: 0.25 }); assert.deepEqual((({ on, muted, volume }) => [on, muted, volume])(await cue()), [true, true, 0.25]); assert.equal((await x.post('/projector', { op: 'sound', volume: 9 })).status, 400); await act({ op: 'sound', on: false }); assert.equal((await cue()).on, false);
+  assert.equal(await heard({ op: 'cue', name: 'round' }), 'round'); assert.equal((await cue()).cue.late, false); x.clock.add(60); assert.equal((await cue()).cue.late, true); await x.next(); assert.equal((await cue()).round, 2);
+});
+
+run('five broad asset classes: older sheets and older competitions map onto them', 1, {}, async (x) => {
+  const five = ['Indian Equities', 'Debt Funds', 'Real Estate (REITs)', 'Commodities', 'Cryptocurrency'], names = async (A) => (await x.admin.get(`${A}/state`)).data.classes.map((c) => c.name);
+  assert.deepEqual(await names(x.A), five);
+  const { id } = (await x.admin.post('/api/admin/competitions', { name: 'Old', mode: 'live' })).data, A = `/api/admin/c/${id}`, sheet = (t, rows) => x.admin.post(`${A}/${t}/import`, Buffer.from(rows.join('\n')));
+  x.ok(await sheet('prices', ['Symbol,Name,Asset Class,Day 0', 'GS,Gov,Sovereign debt,10', 'GO,Gold,Gold,10', 'RE,Reit,REITs,10', 'AR,Art,Fine art,10'])); x.ok(await sheet('news', ['Day,Headline,Content,Asset,Asset Class', '1,H,C,,Crude oil', '1,H2,C2,GS,']));
+  assert.deepEqual(await names(A), [...five, 'Fine art']);
+  // Put the first seven classes back, as a database from before this version has them, and start the server again.
+  const db = x.db, cls = Object.fromEntries((await db.all('SELECT id, name FROM classes WHERE comp_id = ?', id)).map((c) => [c.name, c.id]));
+  for (const [old, now] of [['Indian equities', 'Indian Equities'], ['Sovereign debt', 'Debt Funds'], ['Gold', 'Commodities']]) await db.run('UPDATE classes SET name = ? WHERE id = ?', old, cls[now]);
+  for (const n of ['Investment-grade debt', 'High-yield debt', 'Crude oil']) await db.run('INSERT INTO classes(comp_id,name) VALUES(?,?)', id, n); await db.run(`DELETE FROM assets WHERE comp_id = ? AND symbol = 'RE'`, id); await db.run('DELETE FROM classes WHERE id = ?', cls['Real Estate (REITs)']);
+  await db.run('UPDATE ts_meta SET version = 2'); await x.restart(); const st = (await x.admin.get(`${A}/state`)).data, of = (s) => st.classes.find((c) => c.id === st.assets.find((a) => a.symbol === s).classId).name;
+  assert.deepEqual(st.classes.map((c) => c.name), [...five, 'Fine art']); assert.deepEqual(['GS', 'GO', 'AR'].map(of), ['Debt Funds', 'Commodities', 'Fine art']);
+  const card = (await x.admin.get(`${A}/news`)).data.cards.find((c) => c.headline === 'H'); assert.equal(st.classes.find((c) => c.id === card.classId).name, 'Commodities');
+});
+
+run('a team sheet sets up every team with its own sign-in', 1, {}, async (x) => {
+  const { toXlsx } = await import('../server/files.js'), { id } = (await x.admin.post('/api/admin/competitions', { name: 'Real', mode: 'live' })).data, url = `/api/admin/c/${id}/teams/import`;
+  const rows = [['Team Name', 'Userid', 'Password'], ['Invented One', 'Invented.One+a@example.com', 123456789], ['Invented Two', 'invented2@example.com', 987654321]];
+  const r = await x.admin.post(url, Buffer.from(await toXlsx({ Sheet1: rows }))); assert.equal(r.status, 200, r.text); assert.equal(r.data.credentials.length, 2);
+  for (const [, u, p] of rows.slice(1)) { const t = x.client(); assert.equal((await t.login(u, String(p))).status, 200); assert.equal((await t.login(u, '000000000')).status, 401); }
+  assert.match((await x.admin.post(url, Buffer.from('Team Name,Userid,Password\nThree,invented2@example.com,123456789'))).data.error, /already in use, by Invented Two in "Real"/);
+  assert.match((await x.admin.post(url, Buffer.from('Team Name,Userid\nThree,a@example.com\nFour,A@example.com'))).data.error, /Rows 2 and 3/); assert.equal((await x.teams[0].post(url, {})).status, 403);
 });

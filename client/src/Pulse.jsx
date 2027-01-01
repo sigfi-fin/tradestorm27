@@ -6,14 +6,16 @@ import { Stage } from './Projector.jsx';
 import { Act, Empty, Form, Modal, Panel } from './ui.jsx';
 
 const ORD = ['', 'first', 'second', 'third'];
+const SECTIONS = [[1, 'Market Heat Map'], [2, 'Position Movers'], [3, 'Overall Team Movers'], [4, 'Round Highlights']];
+const SOUNDS = [['card', 'Event card'], ['up', 'Positive shock'], ['down', 'Negative shock'], ['crash', 'Market crash'], ['double', 'Double Down'], ['round', 'Round change']];
 export default function Pulse({ A, s, c, post }) {
   const [pick, setPick] = useState(null), day = pick ?? c.closedDay, p = useFetch(`${A}/pulse${day ? `?day=${day}` : ''}`, s.version), [custom, setCustom] = useState(false);
   if (!p) return <Empty>Loading Market Pulse…</Empty>;
   const st = p.state, act = (op, x = {}) => post('/projector', { op, ...x }), link = `${window.location.origin}/projector#${p.key}`, mine = st.day === day, shown = st.shown[day] ?? {};
-  const rounds = Array.from({ length: c.closedDay }, (_, i) => i + 1), presets = p.presets.filter((x) => s.rounds.some((r) => r.mechanic === x.key && (r.mechanic !== 'finale' || r.switch.on)));
+  const rounds = Array.from({ length: c.days }, (_, i) => i + 1), presets = p.presets.filter((x) => s.rounds.some((r) => r.mechanic === x.key && (r.mechanic !== 'finale' || r.switch.on)));
   return <>
     <div className="pulse-head"><h1>TRADE STORM: MARKET PULSE<small>Only organisers see this page. The projector shows only what you reveal.</small></h1>
-      {rounds.length > 0 && <div className="seg" role="group" aria-label="Round">{rounds.map((d) => <button key={d} type="button" aria-pressed={d === day} onClick={() => setPick(d)}>Round {d}</button>)}</div>}</div>
+      {c.closedDay > 0 && <div className="seg" role="group" aria-label="Round">{rounds.map((d) => <button key={d} type="button" disabled={d > c.closedDay} title={d > c.closedDay ? 'Not settled yet' : undefined} aria-pressed={d === day} onClick={() => setPick(d)}>Round {d}</button>)}</div>}</div>
     <div className="pulse-top">
       <div><Stage f={p.frame} preview /></div>
       <Panel title="Projector" actions={st.frozen ? <span className="pill warn">Frozen</span> : <span className="pill on">Following you</span>}>
@@ -23,18 +25,32 @@ export default function Pulse({ A, s, c, post }) {
         <div className="row"><span className="muted">Announce:</span>{presets.map((x) => <Act key={x.key} confirm={`Show “${x.title}”?`} run={() => act('announce', { preset: x.key })}>{x.title}</Act>)}<button type="button" onClick={() => setCustom(true)}>Your own message</button></div>
       </Panel>
     </div>
-    {!p.data ? <Panel title="Results"><Empty>Results appear here once you have settled the first round.</Empty></Panel> : <>
+    <Sounds sound={st.sound} act={act} />
+    {p.data && p.data.day !== day ? <Empty>Loading round {day}…</Empty> : !p.data ? <Panel title="Results"><Empty>Results appear here once you have settled the first round.</Empty></Panel> : <>
       {!mine && <div className="banner go"><strong>Round {day} is not on the projector</strong><span>{st.day ? `It is set to round ${st.day}.` : 'No round is set yet.'} Nothing is revealed by switching.</span><Act className="primary" run={async () => { await act('day', { day }); }}>Use round {day}</Act></div>}
-      <div className="pulse-grid">
-        {p.data.cards.map((x) => { const n = shown[x.key] ?? 0, all = x.rows ? x.show : x.kind === 'asset' && !x.asset ? 0 : 1, next = all - n; return <section key={x.key} className={`panel pulse-card t-${x.tone} ${['board', 'heat'].includes(x.kind) || x.key === 'privilege' ? 'wide' : ''}`}>
-          <header><h2>{x.title}</h2><div className="row">{n > 0 && <span className="on">{x.rows && n < all ? `${n} of ${all} on screen` : 'Revealed'}</span>}
-            {all === 0 ? <span className="muted small">Nothing to reveal</span> : <>{n < all && <Act className="primary" disabled={!mine} run={() => act('reveal', { card: x.key })}>{x.rows ? (ORD[next] && !x.whole ? `Reveal ${ORD[next]} place` : `Reveal next (${next} left)`) : 'Reveal'}</Act>}{x.rows && n < all && all > 1 && <Act disabled={!mine} run={() => act('reveal', { card: x.key, all: true })}>Reveal all</Act>}{n > 0 && st.focus !== x.key && <Act disabled={!mine} run={() => act('focus', { card: x.key })}>Show</Act>}{n > 0 && <Act disabled={!mine} run={() => act('hide', { card: x.key })}>Hide</Act>}</>}</div></header>
-          <div className="body"><div className="scroll-x"><CardBody card={x} /></div>{x.rows?.length > x.show && <p className="muted small">The projector shows the top {x.show}.</p>}</div></section>; })}
-      </div>
+      {SECTIONS.map(([n, title]) => <section key={n} className="pulse-part" aria-label={title}>{n > 1 && <h2>{title}</h2>}<div className="pulse-grid">{p.data.cards.filter((x) => x.section === n).map((x) => <PulseCard key={x.key} x={x} {...{ st, shown, mine, act }} />)}</div></section>)}
+      <details className="pulse-more"><summary>More cards for the projector</summary><div className="pulse-grid">{p.data.cards.filter((x) => !x.section).map((x) => <PulseCard key={x.key} x={x} {...{ st, shown, mine, act }} />)}</div></details>
       <Commentary key={day + p.commentary.map((l) => l.id).join()} day={day} lines={p.commentary} live={st.lines[day] ?? []} mine={mine} act={act} post={post} />
     </>}
     {custom && <Modal title="Your own message" onClose={() => setCustom(false)}><Form submit="Show on projector" fields={[{ key: 'title', label: 'Headline' }, { key: 'text', label: 'Text', type: 'textarea', rows: 3, hint: 'One sentence per line.' }]} onSubmit={(v) => act('announce', v)} onDone={() => setCustom(false)} /></Modal>}
   </>;
+}
+/** One card: this round's figures for the organisers, and the buttons that put it on the projector. */
+function PulseCard({ x, st, shown, mine, act }) {
+  const n = shown[x.key] ?? 0, all = x.rows ? x.show : x.kind === 'asset' && !x.asset ? 0 : 1, next = all - n;
+  return <section className={`panel pulse-card t-${x.tone} ${['board', 'heat'].includes(x.kind) || x.key === 'privilege' ? 'wide' : ''}`}>
+    <header><h2>{x.title}</h2><div className="row">{n > 0 && <span className="on">{x.rows && n < all ? `${n} of ${all} on screen` : 'Revealed'}</span>}
+      {all === 0 ? <span className="muted small">Nothing to reveal</span> : <>{n < all && <Act className="primary" disabled={!mine} run={() => act('reveal', { card: x.key })}>{x.rows ? (ORD[next] && !x.whole ? `Reveal ${ORD[next]} place` : `Reveal next (${next} left)`) : 'Reveal'}</Act>}{x.rows && n < all && all > 1 && <Act disabled={!mine} run={() => act('reveal', { card: x.key, all: true })}>Reveal all</Act>}{n > 0 && st.focus !== x.key && <Act disabled={!mine} run={() => act('focus', { card: x.key })}>Show</Act>}{n > 0 && <Act disabled={!mine} run={() => act('hide', { card: x.key })}>Hide</Act>}</>}</div></header>
+    <div className="body"><div className="scroll-x"><CardBody card={x} limit={x.rows && !x.whole ? x.show : undefined} /></div></div></section>;
+}
+/** Sound effects play on the projector screen only, once, when something is revealed. */
+function Sounds({ sound, act }) {
+  const [level, setLevel] = useState(null), shown = level ?? Math.round(sound.volume * 100), keep = () => level !== null && act('sound', { volume: level / 100 }).then(() => setLevel(null));
+  return <Panel title="Sound effects" className="sounds" actions={<span className={`pill ${sound.on && !sound.muted ? 'on' : 'off'}`}>{!sound.on ? 'Disabled' : sound.muted ? 'Muted' : 'On'}</span>}>
+    <div className="row"><Act disabled={!sound.on} run={() => act('sound', { muted: !sound.muted })}>{sound.muted ? 'Unmute' : 'Mute'}</Act><label className="inline">Volume <input type="range" min="0" max="100" step="5" value={shown} disabled={!sound.on} onChange={(e) => setLevel(Number(e.target.value))} onPointerUp={keep} onKeyUp={keep} onBlur={keep} /> {shown}%</label><Act run={() => act('sound', { on: !sound.on })}>{sound.on ? 'Disable sound effects' : 'Enable sound effects'}</Act></div>
+    <div className="row"><span className="muted">Play now:</span>{SOUNDS.map(([k, l]) => <Act key={k} disabled={!sound.on || sound.muted} run={() => act('cue', { name: k })}>{l}</Act>)}</div>
+    <p className="muted small">Sounds come from the projector screen. Click once on that screen after opening it, because browsers stay silent until then.</p>
+  </Panel>;
 }
 function Commentary({ day, lines, live, mine, act, post }) {
   const [on, setOn] = useState(live), [text, setText] = useState({}), [add, setAdd] = useState(''), send = (b) => post('/commentary', { day, ...b });

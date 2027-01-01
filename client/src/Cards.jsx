@@ -31,7 +31,7 @@ function Asset({ a, animate }) {
     <dl><div><dt>Previous price</dt><dd>{price(a.before)}</dd></div><div><dt>Price now</dt><dd>{price(a.after)}</dd></div><div><dt>Change</dt><dd className={tone(a.move)}>{a.move > 0 ? '+' : ''}{price(a.move)}</dd></div><div><dt>Teams long</dt><dd>{a.long}</dd></div><div><dt>Teams short</dt><dd>{a.short}</dd></div></dl></div>
     <PriceLine history={a.history} up={up} /></div>;
 }
-const Heat = ({ assets }) => <div className="mp-heat">{assets.map((a) => { const k = Math.min(1, Math.abs(a.change) / 0.12); return <div key={a.id} style={{ background: a.change ? `color-mix(in srgb, ${a.change > 0 ? '#0d8a4a' : '#b3262e'} ${Math.round(28 + k * 72)}%, #0d1526)` : '#1a263d' }}><b>{a.symbol}</b><span>{ret(a.change)}</span><small>{price(a.after)}</small></div>; })}</div>;
+const Heat = ({ assets }) => <div className="mp-heat">{assets.map((a) => { const k = Math.min(1, Math.abs(a.change) / 0.12); return <div key={a.id} style={{ background: a.change ? `color-mix(in srgb, ${a.change > 0 ? '#0d8a4a' : '#b3262e'} ${Math.round(28 + k * 72)}%, #0d1526)` : '#1a263d' }}><b>{a.name}</b><em>{a.symbol}</em><span>{ret(a.change)}</span><small>{price(a.after)}</small></div>; })}</div>;
 
 const Side = ({ side }) => <span className={`tag ${side === 'short' ? 'short' : 'buy'}`}>{side === 'short' ? 'Short' : 'Long'}</span>;
 const Money = ({ v }) => <b className={`money ${tone(v)}`}>{signed(v)}</b>;
@@ -39,6 +39,8 @@ const extra = (r) => (r.adjust ? `includes ${signed(r.adjust)} from the round’
 const list = (label, xs) => (xs.length ? `${label} ${xs.join(', ')}` : null);
 /** What to say about a team, and the figure to show, for each kind of card. */
 const ROW = {
+  own: (r) => [<><Side side={r.side} /> {r.asset}</>, [`${qty(r.qty)} units`, r.capital ? 'with additional capital' : null, extra(r)].filter(Boolean).join(', '), <Money v={r.total} />],
+  effect: (r) => [r.symbols.length ? r.symbols.join(', ') : 'No trades', r.note === 'without' ? `normal result ${signed(r.normal)}` : r.note === 'covered' ? 'Loss fully covered' : r.note === 'kept' ? 'No loss to cover' : r.note === 'late' ? 'Orders changed in final editing' : r.amount ? `${inr(r.deployed)} of ${inr(r.amount)} used` : null, r.note === 'covered' ? <b className="money up">{inr(r.total)} saved</b> : <Money v={r.total} />],
   position: (r) => [<><Side side={r.side} /> {qty(r.qty)} units</>, extra(r), <Money v={r.total} />],
   short: (r) => [<>{r.asset ?? r.symbol}, {qty(r.qty)} units</>, [`${price(r.entry)} to ${price(r.close)}`, extra(r)].filter(Boolean).join(', '), <Money v={r.total} />],
   net: (r) => [ret(r.change), r.adjust ? `Normal ${signed(r.normal)}, privileges ${signed(r.adjust)}` : null, <Money v={r.total} />],
@@ -62,5 +64,5 @@ export function CardBody({ card, animate, limit }) {
   const rows = limit ? card.rows.slice(0, limit) : card.rows;
   if (card.kind === 'board') return <Board rows={rows} animate={animate} />;
   return <>{(card.totals || card.key === 'privilege') && <div className="mp-totals"><Emblem card={card} />{card.totals?.map(([k, v]) => <div key={k}><small>{k}</small><b>{v}</b></div>)}</div>}
-    {!rows.length ? <p className="mp-none">No team qualifies in this round.</p> : <ol className={`mp-rows ${card.podium ? 'podium-rows' : ''} ${rows.length > 6 ? 'many' : ''} ${['up', 'down', 'crash', 'finale'].includes(card.tone) ? 'flat' : ''}`}>{rows.map((r) => { const [what, more, figure] = ROW[card.kind](r); return <li key={`${r.teamId}:${r.symbol ?? ''}:${r.side ?? ''}`} className={`p${r.place}`}><b className="place">{r.place}</b><div><strong>{r.team}</strong><span>{what}{more && <small>{more}</small>}</span></div>{figure}</li>; })}</ol>}</>;
+    {!rows.length ? <p className="mp-none">No team qualifies in this round.</p> : <ol className={`mp-rows ${card.podium ? 'podium-rows' : ''} ${rows.length > 6 ? 'many' : ''} ${['up', 'down', 'crash', 'finale'].includes(card.tone) ? 'flat' : ''}`}>{rows.map((r) => { const [what, more, figure] = ROW[card.kind](r); return <li key={`${r.teamId}:${r.symbol ?? ''}:${r.side ?? ''}:${r.capital ?? ''}`} className={`p${r.place}`}><b className="place">{r.place}</b><div><strong>{r.team}</strong><span>{what}{more && <small>{more}</small>}</span></div>{figure}</li>; })}</ol>}</>;
 }

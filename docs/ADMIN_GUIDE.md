@@ -6,7 +6,7 @@
 2. **Settings.** Set capital, days, news counts, collateral, trading limits, timings and what happens on a margin breach. The page adds up the total running time.
 3. **Assets and prices.** Add assets by hand, or export the Excel sheet, fill it in and import it. Day 0 is the price for Day 1 trades. No price can be more than 20% away from the day before; the site refuses it and shows the allowed range. Press Lock prices when you are done.
 4. **News.** Add ten cards for each day, or import them with the template. Generate an allocation to preview it, or let the site draw one at release.
-5. **Teams.** Paste the team names, one per line, and the site creates a username and password for each. To choose them yourself, write `team name, username, password` on the line, paste three columns from Excel, or use **Add one team**. Download the usernames and passwords straight away, because they are shown once.
+5. **Teams.** Press **Upload team sheet** and choose an Excel file with the columns Team Name, Userid and Password; email addresses work as user IDs. Or paste the team names, one per line, and the site creates a username and password for each. To choose them yourself, write `team name, username, password` on the line, paste three columns from Excel, or use **Add one team**. Download the usernames and passwords straight away, because they are shown once.
 6. **Rehearse** in the sandbox, reset it, then create the live competition and copy the setup from the sandbox. Teams are not copied, so create them again in the live one.
 
 Market control lists anything missing and will not start until it is fixed.
@@ -28,7 +28,7 @@ The large blue button always performs the next step. In automatic mode the steps
 | Close market | New prices, valuations, margin checks and the day's snapshot |
 
 - **Pause** freezes the clock for everyone. **Resume** continues from the same second.
-- **+1 min** and its neighbours change the current phase only. In manual mode an order window still shuts at zero; add time to reopen it.
+- **+1 min** and its neighbours change the current phase only. In manual mode the timer is only a guide: an order window stays open after zero, until you press the button that closes it.
 - A step set to 0 seconds passes straight through in automatic mode.
 
 ## Limits on changing orders
@@ -78,6 +78,10 @@ Before the start, Settings can switch both to automatic. Closing prices for the 
 ## Market Pulse and the projector
 
 **Market Pulse** shows each settled round's movers, winners, losers, short sellers, leaderboard and the effect of its special rule. Only organisers can open it.
+
+Choose a round with the buttons at the top. Everything below belongs to that round alone, in four parts: the market heat map, the three best and worst single positions, the three teams with the largest profit and loss, and highlights of the round's own rule. In Double Down the highlights count only what the doubling added. **More cards for the projector** holds the leaderboard and the other cards.
+
+**Sound effects** come from the projector screen, once for each thing you reveal and once when a new round begins. Click once on that screen after opening it: browsers keep a page silent until then. You can mute, set the volume, disable the sounds or play one by hand. Refreshing never repeats a sound.
 
 1. Press **Open projector screen** and drag that window to the projector. Press F11 for full screen. The link needs no sign-in, so do not share it.
 2. Choose the round and press **Use round**.
